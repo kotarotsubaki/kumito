@@ -1,0 +1,57 @@
+name: ci
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: test (${{ matrix.platform.os }}, ${{ matrix.platform.arch }}, node ${{ matrix.node }})
+    runs-on: ${{ matrix.platform.os }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      # Two axes multiplied: node x platform = 12 jobs. (Listing os/arch pairs under `include` would
+      # overwrite each other, because an include entry that adds no new key is merged into every combination.)
+      matrix:
+        node: ['24', '26']
+        platform:
+          - { os: ubuntu-24.04, arch: x64 }
+          - { os: ubuntu-24.04-arm, arch: arm64 }
+          - { os: windows-2025, arch: x64 }
+          - { os: windows-11-arm, arch: arm64 }
+          - { os: macos-15-intel, arch: x64 }
+          - { os: macos-15, arch: arm64 }
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: ${{ matrix.node }}
+      - name: Check the runner is the one the matrix names
+        shell: bash
+        run: |
+          node -p "process.version + ' ' + process.platform + ' ' + process.arch"
+          test "$(node -p 'process.arch')" = "${{ matrix.platform.arch }}"
+          test "$(node -p 'process.versions.node.split(".")[0]')" = "${{ matrix.node }}"
+      # Node 25 and later no longer ship corepack, so install the pinned pnpm (same as packageManager) directly.
+      - run: npm install --global pnpm@12.18.0
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm typecheck
+      - run: pnpm build
+      - run: pnpm test
+
+  # The single required status check. It succeeds only when every matrix job succeeded;
+  # `always()` keeps it from being skipped (a skipped required check counts as passing).
+  ci:
+    name: ci
+    needs: test
+    if: ${{ always() }}
+    runs-on: ubuntu-24.04
+    steps:
+      - run: test "${{ needs.test.result }}" = success

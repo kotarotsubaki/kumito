@@ -1,0 +1,46 @@
+{
+  "name": "kumito",
+  "version": "0.0.0",
+  "description": "A static site tool for plain HTML and CSS with strict, machine-enforced rules.",
+  "license": "MIT",
+  "type": "module",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/kotarotsubaki/kumito.git"
+  },
+  "bin": {
+    "kumito": "./dist/cli.js"
+  },
+  "files": [
+    "dist",
+    "schema",
+    "catalog"
+  ],
+  "engines": {
+    "node": ">=24.15"
+  },
+  "packageManager": "pnpm@12.18.0",
+  "scripts": {
+    "build": "tsc -p tsconfig.build.json",
+    "prepack": "tsc -p tsconfig.build.json",
+    "typecheck": "tsc -p tsconfig.json",
+    "test": "node --test \"test/**/*.test.ts\""
+  },
+  "dependencies": {
+    "acorn": "8.19.0",
+    "chokidar": "6.0.1",
+    "css-tree": "3.2.1",
+    "html-validate": "11.27.0",
+    "jsonc-parser": "3.3.1",
+    "parse5": "8.1.1",
+    "postcss": "8.5.34",
+    "postcss-selector-parser": "7.2.1",
+    "stylelint": "18.2.0",
+    "web-features": "3.49.0"
+  },
+  "devDependencies": {
+    "@types/node": "24.19.5",
+    "ajv": "8.20.0",
+    "typescript": "7.0.2"
+  }
+}

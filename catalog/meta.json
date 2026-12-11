@@ -1,0 +1,53 @@
+{
+  "schemaVersion": 1,
+  "dependencies": {
+    "html-validate": "11.27.0",
+    "stylelint": "18.2.0",
+    "postcss": "8.5.34",
+    "css-tree": "3.2.1",
+    "postcss-selector-parser": "7.2.1",
+    "acorn": "8.19.0",
+    "web-features": "3.49.0",
+    "parse5": "8.1.1"
+  },
+  "standards": {
+    "html": "WHATWG HTML Living Standard (as implemented by the pinned html-validate and parse5)",
+    "aria": "WAI-ARIA 1.2",
+    "accname": "Accessible Name and Description Computation 1.2 (static subset defined per rule)",
+    "css": "CSS syntax data of the pinned css-tree; Baseline status from the pinned web-features",
+    "ecmascript": "ECMAScript as parsed by the pinned acorn (ecmaVersion \"latest\")",
+    "bcp47": "Intl.getCanonicalLocales of Node.js 24"
+  },
+  "note": "Versions pinned 2026-12-09 for the MVP. Changing any version may change verdicts and is announced in CHANGELOG.",
+  "exampleBase": {
+    "note": "The base fixture every example is built on (TEST-28 test/fixtures/base/). It passes with the internal-docs preset.",
+    "config": {
+      "siteUrl": "https://example.com",
+      "lang": "en",
+      "globalCss": [
+        "global.css"
+      ]
+    },
+    "files": {
+      "layout.html": "<!doctype html>\n<html lang=\"en\">\n<head>\n<title>%s | Example</title>\n<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n</head>\n<body>\n<a href=\"#main\">Skip to main content</a>\n<main id=\"main\">\n<kumito-slot></kumito-slot>\n</main>\n</body>\n</html>\n",
+      "global.css": "body {\n  margin: 0;\n}\n",
+      "index.html": "<title>Home</title>\n<h1>Home</h1>\n<p><a href=\"/guide/\">Guide</a></p>\n",
+      "guide.html": "<title>Guide</title>\n<h1>Guide</h1>\n<p><a href=\"/about/\">About</a></p>\n",
+      "about.html": "<title>About</title>\n<h1>About</h1>\n<p><a href=\"/guide/\">Guide</a></p>\n",
+      "404.html": "<title>Not found</title>\n<h1>Not found</h1>\n<p><a href=\"/\">Home</a></p>\n"
+    }
+  },
+  "exampleFormat": {
+    "level": "The level applied to this rule only; every other rule keeps the base configuration (preset internal-docs).",
+    "options": "Tuning values for this rule at that level.",
+    "file": "The srcDir-relative path of the file under test; input is its content.",
+    "files": "Files added to or replacing files of exampleBase (srcDir-relative path to content). A value of null deletes that base file.",
+    "config": "Top-level keys of kumito.config.jsonc that replace the keys of exampleBase.config.",
+    "valid": "true when this rule reports no diagnostic; diagnostics of other rules are not counted.",
+    "count": "The number of diagnostics of this rule.",
+    "contentForms": "A content string of the form \"base64:<data>\" is those bytes; \"symlink:<target>\" is a symbolic link; \"directory:\" is an empty directory; an object {\"repeat\": chunk, \"count\": n, \"prefix\"?, \"suffix\"?} is chunk repeated n times between prefix and suffix.",
+    "filesGenerated": "{\"template\", \"count\", \"content\"}: writes content to every path made by replacing {n} in template with 1..count.",
+    "pad": "{\"file\", \"token\", \"char\", \"bytes\"}: replaces token in file with char repeated bytes times; totalBytes states the resulting weight.",
+    "mismatch": "If an implementation disagrees with an example, neither the example nor the implementation is changed silently: the difference is reported as a design gap."
+  }
+}

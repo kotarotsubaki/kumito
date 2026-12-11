@@ -1,0 +1,130 @@
+# Merge gate for gated paths. Called by business-gate.yml (pull_request_target).
+#
+# A pull request passes when either of these holds; otherwise the check fails and automatic merging stops:
+#   1. The PR carries the approval label and the person who added it last is one of `approvers`.
+#   2. The author is one of `trusted_authors` and no changed path (including the old name of a
+#      renamed file) matches `business_gate.paths` or the always-protected `.github/**`.
+# A new push (synchronize) removes the approval label, so an approval is bound to the latest content.
+# The configuration is read from `.github/ai-flow.yml` on the base commit, never from the PR; if it
+# cannot be read the check fails. The code of the PR is neither checked out nor executed.
+name: business-gate-core
+
+on:
+  workflow_call:
+
+permissions: {}
+
+jobs:
+  gate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: write
+      issues: write
+    steps:
+      - name: Read ai-flow.yml from the base commit
+        id: cfg
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          EVENT: ${{ github.event_name }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          set -euo pipefail
+          if [ "$EVENT" != "pull_request_target" ]; then
+            echo "::error::Can only be called from pull_request_target ($EVENT)"; exit 1
+          fi
+          gh api -H "Accept: application/vnd.github.raw" \
+            "repos/$REPO/contents/.github/ai-flow.yml?ref=$BASE_SHA" > "$RUNNER_TEMP/ai-flow.yml" \
+            || { echo "::error::No .github/ai-flow.yml on the base commit ($BASE_SHA)"; exit 1; }
+          yq -o=json '.' "$RUNNER_TEMP/ai-flow.yml" > "$RUNNER_TEMP/ai-flow.json" \
+            || { echo "::error::.github/ai-flow.yml is not valid YAML"; exit 1; }
+          {
+            echo 'json<<AI_FLOW_JSON_EOF'
+            cat "$RUNNER_TEMP/ai-flow.json"
+            echo 'AI_FLOW_JSON_EOF'
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Decide
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+        env:
+          AI_FLOW_JSON: ${{ steps.cfg.outputs.json }}
+        with:
+          script: |
+            const ALWAYS = ['.github/**'];
+            const fail = (msg) => { core.setFailed(msg); return { ok: false, reason: msg }; };
+            const globToRegExp = (g) => {
+              let r = '';
+              for (let i = 0; i < g.length; i++) {
+                const c = g[i];
+                if (c === '*') {
+                  if (g[i + 1] === '*') {
+                    i++;
+                    if (g[i + 1] === '/') { i++; r += '(?:.*/)?'; } else { r += '.*'; }
+                  } else { r += '[^/]*'; }
+                } else if (c === '?') { r += '[^/]'; }
+                else { r += c.replace(/[.+^${}()|[\]\\]/g, '\\$&'); }
+              }
+              return new RegExp('^' + r + '$');
+            };
+            const strList = (v) => Array.isArray(v) && v.length > 0 && v.every((x) => typeof x === 'string' && x.length > 0);
+
+            let cfg;
+            try { cfg = JSON.parse(process.env.AI_FLOW_JSON || ''); } catch { return fail('ai-flow.yml cannot be converted to JSON'); }
+            if (!cfg || cfg.version !== 1) return fail('ai-flow.yml: version is not 1');
+            const paths = cfg.business_gate && cfg.business_gate.paths;
+            if (!strList(paths)) return fail('ai-flow.yml: business_gate.paths is empty or invalid');
+            if (!strList(cfg.trusted_authors)) return fail('ai-flow.yml: trusted_authors is empty or invalid');
+            if (!strList(cfg.approvers)) return fail('ai-flow.yml: approvers is empty or invalid');
+            const label = cfg.approval_label === undefined ? 'owner-approved' : cfg.approval_label;
+            if (typeof label !== 'string' || !label) return fail('ai-flow.yml: approval_label is invalid');
+
+            const pr = context.payload.pull_request;
+            if (!pr) return fail('No pull_request in the event payload');
+            const { owner, repo } = context.repo;
+            const number = pr.number;
+            const hasLabel = (pr.labels || []).some((l) => l.name === label);
+
+            let approvedBy = null;
+            if (context.payload.action === 'synchronize') {
+              if (hasLabel) {
+                try {
+                  await github.rest.issues.removeLabel({ owner, repo, issue_number: number, name: label });
+                } catch (e) {
+                  if (e.status !== 404) return fail(`Cannot remove ${label}: ${e.message}`);
+                }
+                core.notice(`New commits were pushed, so ${label} was removed. Review the latest content and add it again to pass`);
+              }
+            } else if (hasLabel) {
+              const events = await github.paginate(github.rest.issues.listEvents, { owner, repo, issue_number: number, per_page: 100 });
+              const last = events.filter((e) => e.event === 'labeled' && e.label && e.label.name === label).pop();
+              const actor = last && last.actor && last.actor.login;
+              if (actor && cfg.approvers.includes(actor)) approvedBy = actor;
+              else core.warning(`${label} was last added by someone who is not in approvers (${actor || 'unknown'})`);
+            }
+
+            if (approvedBy) {
+              core.notice(`Passing on ${label} from ${approvedBy} (head ${pr.head.sha})`);
+              return { ok: true, reason: 'approved', approvedBy };
+            }
+
+            const author = pr.user && pr.user.login;
+            if (!cfg.trusted_authors.includes(author)) {
+              return fail(`Author ${author} is not eligible for automatic merging. Review the content and add ${label}`);
+            }
+
+            const files = await github.paginate(github.rest.pulls.listFiles, { owner, repo, pull_number: number, per_page: 100 });
+            if (files.length >= 3000) return fail('3000 or more changed files; they cannot all be checked');
+            const res = [...ALWAYS, ...paths].map(globToRegExp);
+            const hits = new Set();
+            for (const f of files) {
+              for (const name of [f.filename, f.previous_filename]) {
+                if (name && res.some((r) => r.test(name))) hits.add(name);
+              }
+            }
+            if (hits.size > 0) {
+              return fail(`Touches a gated path: ${[...hits].join(', ')}. Review the content and add ${label}`);
+            }
+            core.notice(`No gated path is touched (${files.length} files)`);
+            return { ok: true, reason: 'clean' };

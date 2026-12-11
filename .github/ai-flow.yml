@@ -1,0 +1,23 @@
+version: 1
+merge:
+  auto: true
+  method: squash
+trusted_authors:
+  - "tsubaki-ai-factory-worker[bot]"
+approvers:
+  - kotarotsubaki
+approval_label: owner-approved
+business_gate:
+  paths:
+    - ".github/**"
+    - "package.json"
+    - "pnpm-lock.yaml"
+    - "AGENTS.md"
+    - "README.md"
+    - "LICENSE"
+    - "catalog/**"
+flow: factory-v2-14
+# The work tree has no node_modules; install first (the lockfile is frozen).
+test_command: pnpm install --frozen-lockfile && pnpm test
+test_paths:
+  - "test/**"
