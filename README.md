@@ -1,3 +1,10 @@
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/logo/kumito-lockup-reversed.svg">
+    <img src="assets/logo/kumito-lockup.svg" alt="Kumito" width="360">
+  </picture>
+</p>
+
 # Kumito
 
 A small static site tool for writing internal design docs and OSS documentation in plain HTML and CSS, with strict, machine-enforced rules.
