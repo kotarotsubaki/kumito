@@ -1,0 +1,23 @@
+{
+  "version": 1,
+  "inherit": ["type: ", "area: ", "priority: ", "security", "breaking-change"],
+  "required": ["type: ", "area: "],
+  "paths": {
+    "area: cli": ["src/cli.ts", "src/types.ts"],
+    "area: config": ["src/config/**"],
+    "area: site": ["src/site/**"],
+    "area: compose": ["src/compose/**"],
+    "area: emit": ["src/emit/**", "schema/**"],
+    "area: check": ["src/check/*", "docs/rules/**"],
+    "area: rules": ["src/check/rules/**", "test/fixtures/rules/**", "catalog/**"],
+    "area: session": ["src/session/**"],
+    "area: dev": ["src/dev/**"],
+    "area: pages": ["src/pages/**"],
+    "area: infra": [".github/**", "package.json", "pnpm-lock.yaml", "tsconfig*.json"]
+  },
+  "deferred": {
+    "labels": ["deferred-review", "status: needs-triage"],
+    "priority": { "medium": "priority: medium", "low": "priority: low" }
+  },
+  "requests": { "choose": ["type: bug", "type: feature", "type: refactor", "type: test", "type: docs", "type: chore"] }
+}
