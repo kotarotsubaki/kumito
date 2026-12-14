@@ -57,3 +57,11 @@ Touch only the files your unit owns (plus its tests and fixtures under `test/`).
 ## Changes that need the maintainer
 
 A pull request that touches any of `.github/**`, `package.json`, `pnpm-lock.yaml`, `AGENTS.md`, `README.md`, `LICENSE` or `catalog/**` is not merged automatically: the maintainer reviews it and approves it with the `owner-approved` label. The list is `business_gate.paths` in `.github/ai-flow.yml`. All other pull requests that pass `ci` are merged automatically.
+
+## Labels
+
+- Every issue and pull request has exactly one `type:` label (`bug`, `feature`, `refactor`, `test`, `docs`, `chore`) and at least one `area:` label.
+- `area:` follows the layout of `src/`; `area: infra` covers `.github/`, packaging and repository tooling.
+- `priority:` is optional, at most one. `status:` is set only when the state changes. Add `breaking-change` or `security` when they apply.
+- A pull request inherits `type:`, `area:` and `priority:` from its issue; `area:` labels are also derived from the changed paths (`.github/ai-labels.json`).
+- `owner-approved` is added only by the maintainer. Automation and agents never add it.
