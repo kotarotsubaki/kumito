@@ -13,7 +13,8 @@
  *   named export `runSession(command: 'check' | 'build', config: EffectiveConfig,
  *   format: 'text' | 'json'): SessionResult | Promise<SessionResult>`.
  *   The session may write progress to stderr only; stdout belongs to the CLI. A stderr
- *   write that fails, awaited or not, makes the run an I/O fault (cli.ts C-6).
+ *   write that fails, awaited or not, also after runSession settled, makes the run an
+ *   I/O fault (cli.ts C-6).
  * - H-2 Dev entry: module `src/dev/index.ts` (built `dist/dev/index.js`), named export
  *   `runDev(configArg: string | undefined, port: number):
  *   'pass' | 'fail' | 'error' | Promise<'pass' | 'fail' | 'error'>`. `configArg` is the

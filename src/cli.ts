@@ -100,12 +100,17 @@ export function supervise(
  * Runs in the helper process; installs no SIGINT handler (the supervisor kills it).
  * Write discipline: every stdout/stderr write is one `write(text, callback)`, and
  * process.exit(code) runs only after that callback ran or the stream emitted 'error', so
- * no output is cut off by an early exit.
+ * no output is cut off by an early exit. A failed write (an 'error' event such as EPIPE,
+ * or a callback error) on any path (help, version, argument error, dev line, report)
+ * makes the exit 102, overriding 100/101, and nothing more is written to that stream
+ * (SPEC-6 I/O fault, S1-6). Waiting for the callback never delays Ctrl+C: the
+ * supervisor kills the helper whatever it is waiting for.
  * Paths (exit codes are the 100/101/102 protocol):
  * - help: English usage on stdout (three commands, --config <path>, --format text|json
- *   for check/build, --port <n> for dev, --help, --version, defaults), stderr empty, 100.
+ *   for check/build, --port <n> for dev, --help, --version, defaults), stderr empty, 100
+ *   (102 when the stdout write fails, see Write discipline).
  * - version: `<package.json version>\n` on stdout, read at run time from
- *   new URL('../package.json', import.meta.url), 100.
+ *   new URL('../package.json', import.meta.url), 100 (102 when the write fails).
  * - error: one line `kumito: <problem>. Usage: kumito check|build [--config <path>]
  *   [--format text|json] | kumito dev [--config <path>] [--port <n>] | kumito --help |
  *   kumito --version\n` on stderr; stdout empty; no config read; 102.
@@ -113,12 +118,22 @@ export function supervise(
  *   outcome error, session not called. ok -> importEntry('session') and
  *   `await runSession(command, config, format)`; any H-4 violation -> one
  *   `internal fault: ...` diagnostic, outcome error.
- *   C-6 stderr settle: a `process.stderr` 'error' listener (installed at startup; it also
- *   keeps a broken stderr from crashing the helper) sets `stderrFailed`. After the session
- *   settles and before rendering, the helper writes '' to stderr and awaits its callback,
- *   then one setImmediate turn; a callback error, `destroyed`/`errored`, or the flag adds
- *   `fault('I/O fault: writing to stderr failed')` and the outcome becomes error. The flag
- *   is sampled once, here; later stderr errors change nothing.
+ *   C-6 stderr settle (REQ-019, S2-1, S1-5): a `process.stderr` 'error' listener,
+ *   installed at startup, records failures (and keeps a broken stderr from crashing the
+ *   helper). Guarantees, whatever technique is used:
+ *   - every stderr write the run attempted, awaited by the session or not, including
+ *     one issued or failing after runSession settled (a delayed callback, a late write
+ *     while the report is backpressured), is settled against the outcome: a failed one
+ *     adds `fault('I/O fault: writing to stderr failed')`, the outcome becomes error, and
+ *     the exit is never 100/101;
+ *   - the outcome and the report agree (C-2): a complete pass/fail report is never
+ *     followed by 102 because of stderr; a failed stderr write yields an `error` report
+ *     or no report, with exit 102 (REQ-019);
+ *   - only attempted writes count: the helper writes no probe to stderr, and a closed
+ *     stderr that nothing wrote to never turns a passing run into a fault (exit 100);
+ *   - at most one report, and Ctrl+C stays prompt while writes settle (supervisor kill).
+ *   The technique is the implementer's and is recorded in the PR; one probe write plus a
+ *   single setImmediate turn is known not to meet these guarantees.
  *   Report: sortDiagnostics, renderJson/renderText per --format, one stdout write whose
  *   callback is awaited, exit 100/101/102 from outcomeOf. At most one report
  *   (`reportStarted`). A stdout error (EPIPE, ...) or callback error -> exit 102 and

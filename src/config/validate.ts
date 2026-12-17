@@ -20,8 +20,11 @@
  * - V-4 (actual/expected/fix): `actual` is the string itself for a string value, else the
  *   JSON type name (array, object, number, boolean, null); `expected` a short form
  *   description; `fix` a hint where one is obvious, else null.
- * - V-5 (failure): content defects never throw. File-system errors other than
- *   ENOENT/ENOTDIR during existence checks propagate (load.ts turns them into a fault).
+ * - V-5 (failure): content defects never throw. In existence checks, an error meaning
+ *   the target does not exist or cannot be resolved (ENOENT, ENOTDIR, ELOOP from a link
+ *   loop, ENAMETOOLONG; libuv maps the Windows equivalents to these codes) is absence:
+ *   srcDir/globalCss/globalJs get `config/invalid` (stage config), never a fault (S1-4).
+ *   Only genuine I/O failures (EACCES, EIO, ...) propagate (load.ts L-5 makes a fault).
  */
 
 import type { Diagnostic, EffectiveConfig } from '../types.ts';
@@ -50,8 +53,9 @@ export function isIgnoredPath(s: string): boolean {
  *   exact code-point match (so `A.css` does not find `a.css` on case-insensitive file
  *   systems), and the final entry, following links (`statSync`), is a regular file
  *   (`kind: 'file'`) or a directory (`kind: 'directory'`).
- * Failure: ENOENT/ENOTDIR on the way -> false. Any other error (EACCES, EIO, ...) is
- *   thrown unchanged (V-5).
+ * Failure: ENOENT, ENOTDIR, ELOOP or ENAMETOOLONG on the way (readdirSync or statSync)
+ *   -> false, so a target behind a symlink loop is missing, not a fault. Any other error
+ *   (EACCES, EIO, ...) is thrown unchanged (V-5).
  */
 export function existsLiterally(base: string, rel: string, kind: 'file' | 'directory'): boolean {
   throw new Error('Not implemented');

@@ -84,7 +84,7 @@ export function renderJson(
  *   always `N errors, M pending approvals` (counts by severity, fixed wording, also for
  *   0). Every line ends with '\n'.
  * Invariant (OQ-7): CR, LF, U+2028 and U+2029 inside file, message, expected, actual and
- *   fix are written as `\r`, `\n`, ` `, ` `, so a value never adds or splits a
+ *   fix are written as `\r`, `\n`, `\u2028`, `\u2029`, so a value never adds or splits a
  *   line.
  */
 export function renderText(sortedDiagnostics: Diagnostic[]): string {

@@ -21,7 +21,8 @@
  *   BOM is dropped and accepted (OQ-6); a JSONC defect -> one `config/invalid` whose
  *   message adds `line L, column C` (positionsOf), still with `locations: []` (SPEC-7).
  * - L-5 (validation): otherwise the result of validateConfig; a file-system error it
- *   throws becomes a fault (I/O fault).
+ *   throws (only genuine I/O failures; unresolvable targets such as ELOOP are already
+ *   `config/invalid` per validate.ts V-5) becomes a fault (I/O fault).
  * - L-6 (failure guarantee): never throws for file-system or content problems; never
  *   writes output; never serializes the parsed value; reads the file at most once.
  */
