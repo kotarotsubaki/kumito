@@ -128,6 +128,34 @@ describe('TEST-5: verdicts and exit codes through the kumito process', () => {
     assert.equal(parseReport(r.stdout).result, 'error');
   });
 
+  // C1-7 (SPEC-4, SPEC-6): config errors checked inside the session (U4a, e.g. lang missing
+  // while html/lang is strict) arrive as config/invalid with error: false; the run is still
+  // a config error -> result error, exit 2, never fail/1.
+  for (const [name, extra] of [
+    ['alone', []],
+    ['with a violation', [diag({ ruleId: 'css/no-important', locations: [loc('src/a.css', 3, 1)] })]],
+    ['with a pending approval', [{ ...diag({ ruleId: 'files/name-chars', severity: 'pending-approval', locations: [loc('src/index.html', 1, 1)] }), approval: { file: 'src/index.html', rule: 'files/name-chars', reason: 'kept', hash: 'sha256:00' } }]],
+  ] as const) {
+    test(`C1-7: a session result with config/invalid and error: false (${name}) -> exit 2, result error, diagnostics kept`, async (t) => {
+      const layout = sourceLayout(t);
+      const invalid = diag({ ruleId: 'config/invalid', stage: 'config', message: 'lang: required when html/lang is strict', fix: 'Set lang.' });
+      const stand = { diagnostics: [...extra, invalid], error: false };
+      const cwd = scratchProject(t, { ...minimalProject(), 'stand-in.json': JSON.stringify(stand) });
+      for (const command of ['check', 'build'] as const) {
+        const json = await runCli(layout.cli, [command, '--format', 'json'], { cwd });
+        assert.equal(json.code, 2, `${command} json: ${json.stderr}`);
+        const report = parseReport(json.stdout);
+        assertReportShape(report, command);
+        assert.equal(report.result, 'error');
+        assert.equal(report.diagnostics.length, stand.diagnostics.length);
+        assert.deepEqual(report.diagnostics[0], invalid, 'the unlocated config/invalid comes first, unchanged');
+        const text = await runCli(layout.cli, [command, '--format', 'text'], { cwd });
+        assert.equal(text.code, 2, `${command} text: ${text.stderr}`);
+        assert.ok(text.stdout.startsWith('kumito: error config/invalid lang: required when html/lang is strict\n'), text.stdout);
+      }
+    });
+  }
+
   test('exit codes are the same with the text format', async (t) => {
     const layout = sourceLayout(t);
     for (const [fixture, code] of [['verdict-pass', 0], ['verdict-violation', 1], ['verdict-pending', 1], ['verdict-config-error', 2]] as const) {
@@ -234,7 +262,8 @@ describe('TEST-8: the text report (SPEC-10)', () => {
     const expected = readFileSync(join(cwd, 'expected.txt'), 'utf8');
     for (const args of [['check'], ['check', '--format', 'text'], ['build', '--format=text']]) {
       const r = await runCli(layout.cli, args, { cwd });
-      assert.equal(r.code, 1, r.stderr);
+      // C1-7 (SPEC-6): the fixture's session result holds a config/invalid diagnostic, so exit 2, never 1.
+      assert.equal(r.code, 2, r.stderr);
       assert.equal(r.stdout, expected, args.join(' '));
     }
   });
@@ -347,6 +376,19 @@ describe('outcomeOf, renderJson, renderText (SPEC-5, SPEC-7, SPEC-10)', () => {
     assert.equal(outcomeOf([diag({ severity: 'pending-approval' })], false), 'fail');
     assert.equal(outcomeOf([], true), 'error');
     assert.equal(outcomeOf([diag()], true), 'error');
+  });
+
+  test('C1-7: outcomeOf is error whenever a config/invalid diagnostic is present, even with error false', () => {
+    const invalid = diag({ ruleId: 'config/invalid', stage: 'config', message: 'lang: missing' });
+    assert.equal(outcomeOf([invalid], false), 'error');
+    assert.equal(outcomeOf([invalid], true), 'error');
+    assert.equal(outcomeOf([diag(), invalid], false), 'error');
+    assert.equal(outcomeOf([invalid, diag()], false), 'error');
+    assert.equal(outcomeOf([diag({ severity: 'pending-approval' }), invalid], false), 'error');
+    assert.equal(outcomeOf([diag(), diag(), diag({ ruleId: 'config/invalid' })], false), 'error', 'by ruleId, whatever the stage');
+    assert.equal(outcomeOf([configInvalid('siteUrl: missing')], false), 'error');
+    assert.equal(outcomeOf([diag({ ruleId: 'config/invalid-x' }), diag({ ruleId: 'x/config/invalid' })], false), 'fail', 'only the exact ruleId');
+    assert.equal(outcomeOf([diag({ ruleId: 'Config/Invalid' })], false), 'fail', 'ruleIds are case-sensitive');
   });
 
   test('renderJson: exact text, key order, extra keys dropped, approval only for pending', () => {

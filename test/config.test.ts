@@ -374,6 +374,91 @@ describe('missing and unreadable config files (SPEC-3, SPEC-4, REQ-005, REQ-019,
     },
   );
 
+  // C1-8 (SPEC-3): only a missing config is named as typed; an I/O fault on an existing
+  // config names it relative to the project root (its directory), i.e. by its basename.
+  test(
+    'C1-8: an unreadable config given as a directory-qualified or absolute --config is named relative to the project root',
+    { skip: process.platform === 'win32' || process.getuid?.() === 0 ? 'chmod cannot deny reading on win32 or to root' : false },
+    async (t) => {
+      const dir = scratchProject(t, {
+        'nested-conf-dir/k.jsonc': JSON.stringify({ siteUrl: SITE }),
+        'nested-conf-dir/src/index.html': 'x',
+      });
+      const file = join(dir, 'nested-conf-dir', 'k.jsonc');
+      const restore = (): void => chmodSync(file, 0o644);
+      onCleanup(dir, restore);
+      chmodSync(file, 0o000);
+      const assertRootRelative = (message: string, context: string): void => {
+        check(message.includes('k.jsonc'), () => `${context}: names the config: ${summarize(message)}`);
+        check(!message.includes('nested-conf-dir'), () => `${context}: not the typed directory: ${summarize(message)}`);
+        check(!message.includes(dir), () => `${context}: not an absolute path: ${summarize(message)}`);
+      };
+      try {
+        const layout = sourceLayout(t);
+        for (const typed of ['nested-conf-dir/k.jsonc', './nested-conf-dir/k.jsonc', file]) {
+          assertRootRelative(expectFault(loadConfig(typed, dir), typed).message, `loadConfig ${typed}`);
+          for (const format of ['json', 'text'] as const) {
+            const r = await runCli(layout.cli, ['check', '--format', format, '--config', typed], { cwd: dir });
+            assert.equal(r.code, 2, `${typed} ${format}: ${r.stderr}`);
+            if (format === 'json') {
+              const report = parseReport(r.stdout);
+              assert.equal(report.result, 'error');
+              assert.deepEqual(report.diagnostics.map((d: Diagnostic) => d.ruleId), ['internal/fault']);
+              assertRootRelative(report.diagnostics[0].message, `CLI json ${typed}`);
+            } else {
+              assertRootRelative(r.stdout, `CLI text ${typed}`);
+            }
+          }
+        }
+        assert.deepEqual(layout.calls('session'), []);
+      } finally {
+        try {
+          restore();
+        } catch (error) {
+          if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+        }
+      }
+    },
+  );
+
+  test(
+    'C1-8: an I/O fault while validating a directory-qualified --config names the config relative to the project root',
+    { skip: process.platform === 'win32' || process.getuid?.() === 0 ? 'chmod cannot deny reading on win32 or to root' : false },
+    async (t) => {
+      const dir = scratchProject(t, {
+        'nested-conf-dir/k.jsonc': JSON.stringify({ siteUrl: SITE, globalCss: ['a.css'] }),
+        'nested-conf-dir/src/a.css': 'a{}\n',
+      });
+      const src = join(dir, 'nested-conf-dir', 'src');
+      const restore = (): void => chmodSync(src, 0o755);
+      onCleanup(dir, restore);
+      chmodSync(src, 0o000);
+      try {
+        for (const typed of ['nested-conf-dir/k.jsonc', join(dir, 'nested-conf-dir', 'k.jsonc')]) {
+          const message = expectFault(loadConfig(typed, dir), typed).message;
+          check(message.includes('k.jsonc'), () => `${typed}: names the config: ${summarize(message)}`);
+          check(!message.includes('nested-conf-dir'), () => `${typed}: not the typed directory: ${summarize(message)}`);
+          check(!message.includes(dir), () => `${typed}: not an absolute path: ${summarize(message)}`);
+        }
+      } finally {
+        try {
+          restore();
+        } catch (error) {
+          if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+        }
+      }
+    },
+  );
+
+  test('C1-8: a missing directory-qualified or absolute --config is still named exactly as typed', (t) => {
+    const dir = scratchProject(t, minimalProject());
+    for (const typed of ['nested-conf-dir/k.jsonc', join(dir, 'nested-conf-dir', 'k.jsonc')]) {
+      const diagnostics = expectInvalid(loadConfig(typed, dir), typed);
+      assert.equal(diagnostics.length, 1, typed);
+      check(diagnostics[0]?.message.includes(typed) === true, () => `${typed}: ${summarize(diagnostics[0]?.message)}`);
+    }
+  });
+
   test('the repository CLI reports a missing config without any stand-in', async (t) => {
     const dir = scratchProject(t, {});
     const r = await runCli(REPO_CLI, ['check', '--format', 'json'], { cwd: dir });

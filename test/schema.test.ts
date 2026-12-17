@@ -146,9 +146,23 @@ describe('redirect values with and without permission (OQ-9)', () => {
     ['/new', false, false, false],
     ['https:\\\\example.com/a', false, false, false],
     ['  https://example.com/a  ', false, false, false],
-    // Runtime-only: the Schema sees the https:// prefix, the runtime rejects credentials or an unparsable URL.
-    ['https://u:p@x.org/', false, true, false],
-    ['https://user@x.org/', false, true, false],
+    // C1-9 (SPEC-11): credentials are expressible, so the Schema rejects them as the runtime does,
+    // and still accepts every "@" the runtime accepts (empty userinfo, "@" after the authority).
+    ['https://u:p@x.org/', false, false, false],
+    ['https://user@x.org/', false, false, false],
+    ['HTTPS://u:p@x.org/', false, false, false],
+    ['https://:p@x.org/', false, false, false],
+    ['https://u:@x.org/', false, false, false],
+    ['https://u%40v@x.org/', false, false, false],
+    ['https://a@b@x.org/', false, false, false],
+    ['https://@x.org/', false, true, true],
+    ['https://:@x.org/', false, true, true],
+    ['https://x.org/a@b', false, true, true],
+    ['https://x.org/a/@/', false, true, true],
+    ['https://x.org/?q=a@b', false, true, true],
+    ['https://x.org/#a@b', false, true, true],
+    ['https://x.org\\@y.org/', false, true, true],
+    // Runtime-only: the Schema sees the https:// prefix, the runtime rejects an unparsable URL.
     ['https://', false, true, false],
   ];
 

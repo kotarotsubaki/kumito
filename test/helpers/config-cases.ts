@@ -12,8 +12,9 @@
  * - `schema`: 'reject' when the condition is one the JSON Schema can express (shape,
  *   type, enum, pattern, required, additionalProperties, uniqueItems), so the shipped
  *   Schema must reject it too; 'runtime-only' when it depends on existence, overlap,
- *   canonical origins, BCP 47, URL parsing, credentials, duplicate JSONC keys or
- *   syntax (SPEC-11: checked only by the runtime validation);
+ *   canonical origins, BCP 47, URL parsing, duplicate JSONC keys or syntax (SPEC-11:
+ *   checked only by the runtime validation). Credentials (userinfo) are expressible
+ *   and are 'reject' (C1-9);
  * - `test4`: true for the cases TEST-4 names;
  * - `keyMode`: 'prefix' when a validation message must start with `key` (validate.ts
  *   V-1); 'includes' for JSONC parse defects, whose message names the key path of the
@@ -263,10 +264,14 @@ export const INVALID_CASES: InvalidCase[] = [
       ['backslash value', 'https:\\\\example.com/a', 'reject'],
       ['value with surrounding spaces', '  https://example.com/a  ', 'reject'],
       ['value with a leading TAB', '\thttps://example.com/a', 'reject'],
-      ['value with a user', 'https://user@example.org/', 'runtime-only'],
-      ['value with credentials', 'https://user:pw@example.org/', 'runtime-only'],
-      ['value "https://u:p@x.org/"', 'https://u:p@x.org/', 'runtime-only'],
-      ['value with credentials and an upper-case scheme', 'HTTPS://u:p@x.org/', 'runtime-only'],
+      // C1-9 (SPEC-11): "no credentials" is expressible, so the Schema rejects these too.
+      ['value with a user', 'https://user@example.org/', 'reject'],
+      ['value with credentials', 'https://user:pw@example.org/', 'reject'],
+      ['value "https://u:p@x.org/"', 'https://u:p@x.org/', 'reject'],
+      ['value with credentials and an upper-case scheme', 'HTTPS://u:p@x.org/', 'reject'],
+      ['value with only a password "https://:p@x.org/"', 'https://:p@x.org/', 'reject'],
+      ['value with a user and an empty password "https://u:@x.org/"', 'https://u:@x.org/', 'reject'],
+      ['value with two "@" in the authority', 'https://a@b@x.org/', 'reject'],
       ['value "https://" with no host', 'https://', 'runtime-only'],
       ['value "https://exa%mple.com/" that does not parse', 'https://exa%mple.com/', 'runtime-only'],
     ] as const
