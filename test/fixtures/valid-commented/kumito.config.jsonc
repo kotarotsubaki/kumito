@@ -1,0 +1,20 @@
+// A valid config that uses comments and trailing commas (TEST-4).
+{
+  /* The canonical origin of the site. */
+  "siteUrl": "https://example.com", // no trailing slash
+  "preset": "internal-docs",
+  "levels": {
+    "css": "strict",
+    "seo": "standard", // a trailing comma follows
+  },
+  "globalCss": [
+    "global.css", /* link order */
+  ],
+  "globalJs": ["app.js",],
+  "redirects": {
+    "/old/": "/",
+  },
+  "rules": {
+    "css/no-important": "off",
+  },
+}

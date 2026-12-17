@@ -1,0 +1,9 @@
+kumito: error config/invalid lang: not a BCP 47 language tag
+  actual: en_US!
+  fix: Use a tag such as en-US.
+src/a.css:3:1 error css/no-important Do not use !important.
+  expected: no !important
+  actual: color: red !important
+  fix: Remove !important.
+src/index.html:1:1 pending-approval files/name-chars Awaiting approval.
+2 errors, 1 pending approvals

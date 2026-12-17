@@ -1,0 +1,15 @@
+{
+  "diagnostics": [
+    {
+      "ruleId": "css/no-important",
+      "severity": "error",
+      "stage": "source",
+      "message": "Do not use !important.",
+      "locations": [{ "file": "src/style.css", "start": { "line": 3, "column": 3 }, "end": { "line": 3, "column": 27 } }],
+      "actual": "color: blue !important",
+      "expected": "a declaration without !important",
+      "fix": "Remove !important and raise the selector's place in the cascade instead."
+    }
+  ],
+  "error": false
+}

@@ -1,0 +1,21 @@
+{
+  "diagnostics": [
+    {
+      "ruleId": "css/no-important",
+      "severity": "pending-approval",
+      "stage": "source",
+      "message": "This disable comment awaits approval.",
+      "locations": [{ "file": "src/index.html", "start": { "line": 4, "column": 1 }, "end": { "line": 4, "column": 22 } }],
+      "actual": null,
+      "expected": null,
+      "fix": "Paste the approval into approvals in kumito.config.jsonc.",
+      "approval": {
+        "file": "src/index.html",
+        "rule": "css/no-important",
+        "reason": "legacy theme",
+        "hash": "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+      }
+    }
+  ],
+  "error": false
+}
