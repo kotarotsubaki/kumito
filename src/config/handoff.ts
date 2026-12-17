@@ -21,8 +21,9 @@
  *   `--config` value exactly as typed (undefined when absent); the working directory
  *   is `process.cwd()`; U6 loads and reloads the config with `loadConfig` itself.
  * - H-3 SessionResult: `error: true` marks a fault, a refused concurrent build or an
- *   input-change abort (exit 2); otherwise the outcome is `fail` when any diagnostic
- *   exists, else `pass`. Diagnostics may come in any order; the CLI sorts them.
+ *   input-change abort (exit 2). A `config/invalid` or `internal/fault` diagnostic also
+ *   means `error`; otherwise the outcome is `fail` when any diagnostic exists, else
+ *   `pass`. Diagnostics may come in any order; the CLI sorts them.
  * - H-4 The CLI (not this module) validates the entry: the export must be a function
  *   and its settled value must match H-1/H-2; absence, a throw or any other shape is an
  *   internal fault, never `pass` (REQ-022).

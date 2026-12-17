@@ -16,7 +16,8 @@
  *   `config file not found: <name>`, `<name>` being `configArg` exactly as typed (not
  *   normalized or resolved), or `kumito.config.jsonc` when absent. Never a fault.
  * - L-3 (unreadable): any other read error code (EACCES, EPERM, EIO, EMFILE, ...) gives
- *   `fault('I/O fault: cannot read the config file <name>: <code>')`.
+ *   `fault('I/O fault: cannot read the config file <basename>: <code>')`, naming the
+ *   existing file relative to its project root rather than using the typed path.
  * - L-4 (content): invalid UTF-8 -> one `config/invalid` ("not valid UTF-8"); a leading
  *   BOM is dropped and accepted (OQ-6); a JSONC defect -> one `config/invalid` whose
  *   message adds `line L, column C` (positionsOf), still with `locations: []` (SPEC-7).
@@ -28,7 +29,7 @@
  */
 
 import { readFileSync } from 'node:fs';
-import { dirname, resolve } from 'node:path';
+import { basename, dirname, resolve } from 'node:path';
 import type { Diagnostic, EffectiveConfig } from '../types.ts';
 import { configInvalid, fault } from './diagnostics.ts';
 import { parseJsonc } from './jsonc.ts';
@@ -71,7 +72,7 @@ export function loadConfig(
     if (MISSING_CONFIG_ERROR_CODES.has(code)) {
       return { kind: 'invalid', diagnostics: [configInvalid(`config file not found: ${name}`)] };
     }
-    return { kind: 'fault', diagnostic: fault(`I/O fault: cannot read the config file ${name}: ${code}`) };
+    return { kind: 'fault', diagnostic: fault(`I/O fault: cannot read the config file ${basename(absolute)}: ${code}`) };
   }
 
   let text: string;
@@ -94,6 +95,6 @@ export function loadConfig(
     return { kind: 'invalid', diagnostics: validated.diagnostics };
   } catch (error) {
     const code = (error as NodeJS.ErrnoException | null)?.code ?? 'UNKNOWN';
-    return { kind: 'fault', diagnostic: fault(`I/O fault: cannot validate the config file ${name}: ${code}`) };
+    return { kind: 'fault', diagnostic: fault(`I/O fault: cannot validate the config file ${basename(absolute)}: ${code}`) };
   }
 }

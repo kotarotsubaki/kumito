@@ -131,12 +131,12 @@ export function sortDiagnostics(list: Diagnostic[]): Diagnostic[] {
 }
 
 /*
- * Post (SPEC-5/6, REQ-013): 'error' when `error`; else 'fail' when any diagnostic
- * exists (severity `error` or `pending-approval`); else 'pass'. The CLI maps
- * pass/fail/error one-to-one to exit 0/1/2.
+ * Post (SPEC-5/6, REQ-013): 'error' when `error` or a config/fault diagnostic is
+ * present; else 'fail' when any diagnostic exists (severity `error` or
+ * `pending-approval`); else 'pass'. The CLI maps pass/fail/error one-to-one to exit 0/1/2.
  */
 export function outcomeOf(diagnostics: Diagnostic[], error: boolean): 'pass' | 'fail' | 'error' {
-  if (error) return 'error';
+  if (error || diagnostics.some((d) => d.ruleId === 'config/invalid' || d.ruleId === 'internal/fault')) return 'error';
   return diagnostics.length === 0 ? 'pass' : 'fail';
 }
 
