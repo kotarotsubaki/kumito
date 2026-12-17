@@ -1,7 +1,21 @@
 /*
- * Why: Every unit shares these contracts.
- * How: Type-only exports keep this module free of runtime behavior.
- * Contract: These types are frozen after U1; any required change is a gap on #3.
+ * Why: Every unit (U1 to U7) exchanges data through these shapes; one shared,
+ * frozen definition keeps the units independently implementable (SPEC-12, REQ-021).
+ *
+ * How: Type-only exports (`export type`), copied verbatim from SPEC-12 with its notes.
+ * The module has no runtime code, so importing it never has a side effect.
+ *
+ * Contract:
+ * - T-1 (invariant): exactly the 22 SPEC-12 names are exported (Position, Location,
+ *   Severity, Stage, Approval, Diagnostic, Axis, Level, Preset, Stop, CheckStage,
+ *   Options, RuleValue, EffectiveConfig, RuleDef, ResolvedRule, RuleContext,
+ *   ComposedPage, SourceKind, SourceFile, SiteModel, Origin), each with the SPEC-12
+ *   shape; `test/types.test.ts` asserts mutual assignability (TEST-10).
+ * - T-2 (invariant): frozen after U1. A needed change is a gap reported on #3,
+ *   never an edit by a later unit (AGENTS.md).
+ * - T-3: Diagnostic.approval is present only when severity is 'pending-approval'
+ *   (the renderers enforce this on output; see src/config/diagnostics.ts).
+ * - T-4: Position.line/column are 1-based; column counts Unicode code points (SPEC-8).
  */
 
 export type Position = { line: number; column: number };
