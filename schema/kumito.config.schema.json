@@ -1,3 +1,169 @@
 {
-  "$schema": "https://json-schema.org/draft/2020-12/schema"
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["siteUrl"],
+  "$defs": {
+    "configPath": {
+      "type": "string",
+      "pattern": "^(?!\\.\\.?(?:/|$))[^/\\\\]+(?:/(?!\\.\\.?(?:/|$))[^/\\\\]+)*$"
+    },
+    "level": {
+      "type": "string",
+      "enum": ["relaxed", "standard", "strict"]
+    },
+    "httpOrigin": {
+      "type": "string",
+      "pattern": "^https?://[^/?#@\\\\\\s]+$"
+    },
+    "httpsOrigin": {
+      "type": "string",
+      "pattern": "^https://[^/?#@\\\\\\s]+$"
+    }
+  },
+  "properties": {
+    "$schema": { "type": "string" },
+    "preset": {
+      "type": "string",
+      "enum": ["internal-docs", "public-docs", "relaxed", "strict"]
+    },
+    "levels": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "html": { "$ref": "#/$defs/level" },
+        "a11y": { "$ref": "#/$defs/level" },
+        "seo": { "$ref": "#/$defs/level" },
+        "css": { "$ref": "#/$defs/level" },
+        "js": { "$ref": "#/$defs/level" },
+        "files": { "$ref": "#/$defs/level" },
+        "site": { "$ref": "#/$defs/level" }
+      }
+    },
+    "lang": { "type": "string", "minLength": 1 },
+    "srcDir": { "$ref": "#/$defs/configPath" },
+    "outDir": {
+      "type": "string",
+      "pattern": "^(?:\\.\\./)*(?:\\.\\.|(?!\\.\\.?(?:/|$))[^/\\\\]+(?:/(?!\\.\\.?(?:/|$))[^/\\\\]+)*)$"
+    },
+    "siteUrl": { "$ref": "#/$defs/httpOrigin" },
+    "basePath": {
+      "type": "string",
+      "pattern": "^(?:/[a-z0-9]+(?:-[a-z0-9]+)*)*$"
+    },
+    "globalCss": {
+      "type": "array",
+      "uniqueItems": true,
+      "items": {
+        "allOf": [
+          { "$ref": "#/$defs/configPath" },
+          { "type": "string", "pattern": "\\.css$" },
+          {
+            "not": {
+              "type": "string",
+              "pattern": "(?:^|/)(?:\\.|(?:Thumbs\\.db|desktop\\.ini)(?:/|$))"
+            }
+          }
+        ]
+      }
+    },
+    "globalJs": {
+      "type": "array",
+      "uniqueItems": true,
+      "items": {
+        "allOf": [
+          { "$ref": "#/$defs/configPath" },
+          { "type": "string", "pattern": "\\.js$" },
+          {
+            "not": {
+              "type": "string",
+              "pattern": "(?:^|/)(?:\\.|(?:Thumbs\\.db|desktop\\.ini)(?:/|$))"
+            }
+          }
+        ]
+      }
+    },
+    "pageJs": {
+      "type": "array",
+      "items": {
+        "allOf": [
+          { "$ref": "#/$defs/configPath" },
+          { "type": "string", "pattern": "^[^*?\\[\\]{}]+\\.html$" }
+        ]
+      }
+    },
+    "redirects": {
+      "type": "object",
+      "propertyNames": {
+        "type": "string",
+        "pattern": "^(?:/[a-z0-9]+(?:-[a-z0-9]+)*)+/$"
+      },
+      "additionalProperties": { "type": "string" }
+    },
+    "allowExternalRedirects": { "type": "boolean" },
+    "allowExternalResources": {
+      "type": "array",
+      "uniqueItems": true,
+      "items": { "$ref": "#/$defs/httpsOrigin" }
+    },
+    "rules": {
+      "type": "object",
+      "additionalProperties": {
+        "anyOf": [{ "type": "string" }, { "type": "object" }]
+      }
+    },
+    "approvals": {
+      "type": "array",
+      "uniqueItems": true,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["file", "rule", "reason", "hash"],
+        "properties": {
+          "file": { "$ref": "#/$defs/configPath" },
+          "rule": { "type": "string" },
+          "reason": { "type": "string", "pattern": "\\S" },
+          "hash": {
+            "type": "string",
+            "pattern": "^sha256:[0-9a-f]{64}$"
+          }
+        }
+      }
+    }
+  },
+  "allOf": [
+    {
+      "if": {
+        "type": "object",
+        "properties": {
+          "allowExternalRedirects": { "const": true }
+        },
+        "required": ["allowExternalRedirects"]
+      },
+      "then": {
+        "type": "object",
+        "properties": {
+          "redirects": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "string",
+              "pattern": "^(?:(?:/(?:[a-z0-9]+(?:-[a-z0-9]+)*/)*$)|[Hh][Tt][Tt][Pp][Ss]://)"
+            }
+          }
+        }
+      },
+      "else": {
+        "type": "object",
+        "properties": {
+          "redirects": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "string",
+              "pattern": "^/(?:[a-z0-9]+(?:-[a-z0-9]+)*/)*$"
+            }
+          }
+        }
+      }
+    }
+  ]
 }

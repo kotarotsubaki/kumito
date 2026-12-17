@@ -30,5 +30,42 @@ import type { Position } from '../types.ts';
  * Failure: never throws itself; only the returned function throws (P-5).
  */
 export function positionsOf(text: string): (offset: number) => Position {
-  throw new Error('Not implemented');
+  const lineStarts = [0];
+  for (let i = 0; i < text.length; i += 1) {
+    if (text.charCodeAt(i) === 10) lineStarts.push(i + 1);
+  }
+  return (offset: number): Position => {
+    if (!Number.isInteger(offset) || offset < 0 || offset > text.length) {
+      throw new RangeError(`offset out of range: ${offset}`);
+    }
+    let low = 0;
+    let high = lineStarts.length;
+    while (low + 1 < high) {
+      const middle = (low + high) >>> 1;
+      if ((lineStarts[middle] as number) <= offset) low = middle;
+      else high = middle;
+    }
+    const lineStart = lineStarts[low] as number;
+    let end = offset;
+    if (
+      end > lineStart &&
+      end < text.length &&
+      text.charCodeAt(end - 1) >= 0xd800 &&
+      text.charCodeAt(end - 1) <= 0xdbff &&
+      text.charCodeAt(end) >= 0xdc00 &&
+      text.charCodeAt(end) <= 0xdfff
+    ) {
+      end -= 1;
+    }
+    let column = 1;
+    for (let i = lineStart; i < end; i += 1) {
+      const code = text.charCodeAt(i);
+      if (code >= 0xd800 && code <= 0xdbff && i + 1 < end) {
+        const next = text.charCodeAt(i + 1);
+        if (next >= 0xdc00 && next <= 0xdfff) i += 1;
+      }
+      column += 1;
+    }
+    return { line: low + 1, column };
+  };
 }

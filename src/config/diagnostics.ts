@@ -22,7 +22,43 @@ import type { Diagnostic } from '../types.ts';
  * compares as its own code unit value. 0 only for equal strings.
  */
 export function compareCodePoints(a: string, b: string): number {
-  throw new Error('Not implemented');
+  const left = a[Symbol.iterator]();
+  const right = b[Symbol.iterator]();
+  while (true) {
+    const aNext = left.next();
+    const bNext = right.next();
+    if (aNext.done || bNext.done) {
+      if (aNext.done && bNext.done) return 0;
+      return aNext.done ? -1 : 1;
+    }
+    const aPoint = aNext.value.codePointAt(0) as number;
+    const bPoint = bNext.value.codePointAt(0) as number;
+    if (aPoint !== bPoint) return aPoint < bPoint ? -1 : 1;
+  }
+}
+
+function compareNumbers(a: number, b: number): number {
+  return a === b ? 0 : a < b ? -1 : 1;
+}
+
+function compareNullable(a: string | null, b: string | null): number {
+  if (a === null || b === null) {
+    if (a === b) return 0;
+    return a === null ? -1 : 1;
+  }
+  return compareCodePoints(a, b);
+}
+
+function compareLocations(a: Diagnostic['locations'][number], b: Diagnostic['locations'][number]): number {
+  let result = compareCodePoints(a.file, b.file);
+  if (result !== 0) return result;
+  result = compareNumbers(a.start.line, b.start.line);
+  if (result !== 0) return result;
+  result = compareNumbers(a.start.column, b.start.column);
+  if (result !== 0) return result;
+  result = compareNumbers(a.end.line, b.end.line);
+  if (result !== 0) return result;
+  return compareNumbers(a.end.column, b.end.column);
 }
 
 /*
@@ -38,12 +74,60 @@ export function compareCodePoints(a: string, b: string): number {
  *   output never depends on production order.
  */
 export function compareDiagnostics(a: Diagnostic, b: Diagnostic): number {
-  throw new Error('Not implemented');
+  const aFirst = a.locations[0];
+  const bFirst = b.locations[0];
+  let result = 0;
+  if (aFirst === undefined || bFirst === undefined) {
+    if (aFirst !== bFirst) return aFirst === undefined ? -1 : 1;
+  } else {
+    result = compareCodePoints(aFirst.file, bFirst.file);
+    if (result !== 0) return result;
+    result = compareNumbers(aFirst.start.line, bFirst.start.line);
+    if (result !== 0) return result;
+    result = compareNumbers(aFirst.start.column, bFirst.start.column);
+    if (result !== 0) return result;
+  }
+  result = compareCodePoints(a.ruleId, b.ruleId);
+  if (result !== 0) return result;
+  result = compareCodePoints(a.message, b.message);
+  if (result !== 0) return result;
+  if (aFirst !== undefined && bFirst !== undefined) {
+    result = compareNumbers(aFirst.end.line, bFirst.end.line);
+    if (result !== 0) return result;
+    result = compareNumbers(aFirst.end.column, bFirst.end.column);
+    if (result !== 0) return result;
+  }
+  const common = Math.min(a.locations.length, b.locations.length);
+  for (let i = 1; i < common; i += 1) {
+    result = compareLocations(a.locations[i] as Diagnostic['locations'][number], b.locations[i] as Diagnostic['locations'][number]);
+    if (result !== 0) return result;
+  }
+  result = compareNumbers(a.locations.length, b.locations.length);
+  if (result !== 0) return result;
+  result = compareCodePoints(a.severity, b.severity);
+  if (result !== 0) return result;
+  result = compareCodePoints(a.stage, b.stage);
+  if (result !== 0) return result;
+  result = compareNullable(a.actual, b.actual);
+  if (result !== 0) return result;
+  result = compareNullable(a.expected, b.expected);
+  if (result !== 0) return result;
+  result = compareNullable(a.fix, b.fix);
+  if (result !== 0) return result;
+  if (a.approval === undefined || b.approval === undefined) {
+    if (a.approval === b.approval) return 0;
+    return a.approval === undefined ? -1 : 1;
+  }
+  for (const key of ['file', 'rule', 'reason', 'hash'] as const) {
+    result = compareCodePoints(a.approval[key], b.approval[key]);
+    if (result !== 0) return result;
+  }
+  return 0;
 }
 
 /* Post: a new array sorted by compareDiagnostics; `list` itself is unchanged (D-1). */
 export function sortDiagnostics(list: Diagnostic[]): Diagnostic[] {
-  throw new Error('Not implemented');
+  return [...list].sort(compareDiagnostics);
 }
 
 /*
@@ -52,7 +136,8 @@ export function sortDiagnostics(list: Diagnostic[]): Diagnostic[] {
  * pass/fail/error one-to-one to exit 0/1/2.
  */
 export function outcomeOf(diagnostics: Diagnostic[], error: boolean): 'pass' | 'fail' | 'error' {
-  throw new Error('Not implemented');
+  if (error) return 'error';
+  return diagnostics.length === 0 ? 'pass' : 'fail';
 }
 
 /*
@@ -72,7 +157,41 @@ export function renderJson(
   outcome: 'pass' | 'fail' | 'error',
   sortedDiagnostics: Diagnostic[],
 ): string {
-  throw new Error('Not implemented');
+  const diagnostics = sortedDiagnostics.map((d) => ({
+    ruleId: d.ruleId,
+    severity: d.severity,
+    stage: d.stage,
+    message: d.message,
+    locations: d.locations.map((location) => ({
+      file: location.file,
+      start: { line: location.start.line, column: location.start.column },
+      end: { line: location.end.line, column: location.end.column },
+    })),
+    actual: d.actual,
+    expected: d.expected,
+    fix: d.fix,
+    ...(d.severity === 'pending-approval' && d.approval !== undefined
+      ? {
+          approval: {
+            file: d.approval.file,
+            rule: d.approval.rule,
+            reason: d.approval.reason,
+            hash: d.approval.hash,
+          },
+        }
+      : {}),
+  }));
+  const errors = sortedDiagnostics.filter((d) => d.severity === 'error').length;
+  const value = {
+    schemaVersion: 1,
+    tool: 'kumito',
+    version,
+    command,
+    result: outcome,
+    summary: { errors, pendingApprovals: sortedDiagnostics.length - errors },
+    diagnostics,
+  };
+  return `${JSON.stringify(value, null, 2)}\n`;
 }
 
 /*
@@ -88,7 +207,26 @@ export function renderJson(
  *   line.
  */
 export function renderText(sortedDiagnostics: Diagnostic[]): string {
-  throw new Error('Not implemented');
+  const escape = (value: string): string =>
+    value.replaceAll('\r', '\\r').replaceAll('\n', '\\n').replaceAll('\u2028', '\\u2028').replaceAll('\u2029', '\\u2029');
+  const lines: string[] = [];
+  let errors = 0;
+  let pending = 0;
+  for (const d of sortedDiagnostics) {
+    if (d.severity === 'error') errors += 1;
+    else pending += 1;
+    const first = d.locations[0];
+    lines.push(
+      first === undefined
+        ? `kumito: ${d.severity} ${d.ruleId} ${escape(d.message)}`
+        : `${escape(first.file)}:${first.start.line}:${first.start.column} ${d.severity} ${d.ruleId} ${escape(d.message)}`,
+    );
+    if (d.expected !== null) lines.push(`  expected: ${escape(d.expected)}`);
+    if (d.actual !== null) lines.push(`  actual: ${escape(d.actual)}`);
+    if (d.fix !== null) lines.push(`  fix: ${escape(d.fix)}`);
+  }
+  lines.push(`${errors} errors, ${pending} pending approvals`);
+  return `${lines.join('\n')}\n`;
 }
 
 /*
@@ -102,7 +240,19 @@ export function renderText(sortedDiagnostics: Diagnostic[]): string {
  *   character and is at most `6 * max + 3` UTF-16 units long.
  */
 export function escapeArg(value: string, max: number): string {
-  throw new Error('Not implemented');
+  const characters: string[] = [];
+  let truncated = false;
+  for (const character of value) {
+    if (characters.length === max) {
+      truncated = true;
+      break;
+    }
+    characters.push(character);
+  }
+  const cut = characters.join('') + (truncated ? '…' : '');
+  return JSON.stringify(cut).replace(/[\u007f-\u009f\u2028\u2029]/g, (character) =>
+    `\\u${character.charCodeAt(0).toString(16).padStart(4, '0')}`,
+  );
 }
 
 /*
@@ -116,7 +266,16 @@ export function configInvalid(
   expected?: string | null,
   fix?: string | null,
 ): Diagnostic {
-  throw new Error('Not implemented');
+  return {
+    ruleId: 'config/invalid',
+    severity: 'error',
+    stage: 'config',
+    message,
+    locations: [],
+    actual: actual ?? null,
+    expected: expected ?? null,
+    fix: fix ?? null,
+  };
 }
 
 /*
@@ -125,5 +284,14 @@ export function configInvalid(
  *   Callers start `message` with 'I/O fault: ' or 'internal fault: '.
  */
 export function fault(message: string): Diagnostic {
-  throw new Error('Not implemented');
+  return {
+    ruleId: 'internal/fault',
+    severity: 'error',
+    stage: 'runtime',
+    message,
+    locations: [],
+    actual: null,
+    expected: null,
+    fix: null,
+  };
 }

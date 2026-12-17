@@ -27,10 +27,23 @@
  *   writes output; never serializes the parsed value; reads the file at most once.
  */
 
+import { readFileSync } from 'node:fs';
+import { dirname, resolve } from 'node:path';
 import type { Diagnostic, EffectiveConfig } from '../types.ts';
+import { configInvalid, fault } from './diagnostics.ts';
+import { parseJsonc } from './jsonc.ts';
+import { positionsOf } from './position.ts';
+import { validateConfig } from './validate.ts';
 
 /* Error codes that mean "no config file exists or can be reached at that name" (L-2). */
-export const MISSING_CONFIG_ERROR_CODES: ReadonlySet<string> = new Set<string>();
+export const MISSING_CONFIG_ERROR_CODES: ReadonlySet<string> = new Set<string>([
+  'ENOENT',
+  'ENOTDIR',
+  'EISDIR',
+  'ENAMETOOLONG',
+  'ELOOP',
+  'ERR_INVALID_ARG_VALUE',
+]);
 
 /*
  * Pre: `cwd` is an absolute directory path; `configArg` is the raw `--config` value
@@ -48,5 +61,39 @@ export function loadConfig(
   | { kind: 'ok'; config: EffectiveConfig }
   | { kind: 'invalid'; diagnostics: Diagnostic[] }
   | { kind: 'fault'; diagnostic: Diagnostic } {
-  throw new Error('Not implemented');
+  const name = configArg ?? 'kumito.config.jsonc';
+  const absolute = resolve(cwd, name);
+  let bytes: Buffer;
+  try {
+    bytes = readFileSync(absolute);
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException | null)?.code ?? 'UNKNOWN';
+    if (MISSING_CONFIG_ERROR_CODES.has(code)) {
+      return { kind: 'invalid', diagnostics: [configInvalid(`config file not found: ${name}`)] };
+    }
+    return { kind: 'fault', diagnostic: fault(`I/O fault: cannot read the config file ${name}: ${code}`) };
+  }
+
+  let text: string;
+  try {
+    text = new TextDecoder('utf-8', { fatal: true }).decode(bytes);
+  } catch {
+    return { kind: 'invalid', diagnostics: [configInvalid('config file is not valid UTF-8')] };
+  }
+  const parsed = parseJsonc(text);
+  if (!parsed.ok) {
+    const position = positionsOf(text)(parsed.offset);
+    return {
+      kind: 'invalid',
+      diagnostics: [configInvalid(`${parsed.message} at line ${position.line}, column ${position.column}`)],
+    };
+  }
+  try {
+    const validated = validateConfig(parsed.value, dirname(absolute));
+    if (validated.ok) return { kind: 'ok', config: validated.config };
+    return { kind: 'invalid', diagnostics: validated.diagnostics };
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException | null)?.code ?? 'UNKNOWN';
+    return { kind: 'fault', diagnostic: fault(`I/O fault: cannot validate the config file ${name}: ${code}`) };
+  }
 }

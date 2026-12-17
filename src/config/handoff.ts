@@ -42,5 +42,6 @@ export type SessionResult = { diagnostics: Diagnostic[]; error: boolean };
  * Invariant: no state is kept between calls beyond Node's module cache.
  */
 export async function importEntry(kind: 'session' | 'dev'): Promise<unknown> {
-  throw new Error('Not implemented');
+  const extension = import.meta.url.endsWith('.ts') ? '.ts' : '.js';
+  return import(new URL(`../${kind}/index${extension}`, import.meta.url).href);
 }
