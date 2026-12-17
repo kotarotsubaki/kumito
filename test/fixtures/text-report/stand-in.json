@@ -1,0 +1,36 @@
+{
+  "diagnostics": [
+    {
+      "ruleId": "files/name-chars",
+      "severity": "pending-approval",
+      "stage": "source",
+      "message": "Awaiting approval.",
+      "locations": [{ "file": "src/index.html", "start": { "line": 1, "column": 1 }, "end": { "line": 1, "column": 16 } }],
+      "actual": null,
+      "expected": null,
+      "fix": null,
+      "approval": { "file": "src/index.html", "rule": "files/name-chars", "reason": "kept", "hash": "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef" }
+    },
+    {
+      "ruleId": "css/no-important",
+      "severity": "error",
+      "stage": "source",
+      "message": "Do not use !important.",
+      "locations": [{ "file": "src/a.css", "start": { "line": 3, "column": 1 }, "end": { "line": 3, "column": 18 } }],
+      "actual": "color: red !important",
+      "expected": "no !important",
+      "fix": "Remove !important."
+    },
+    {
+      "ruleId": "config/invalid",
+      "severity": "error",
+      "stage": "config",
+      "message": "lang: not a BCP 47 language tag",
+      "locations": [],
+      "actual": "en_US!",
+      "expected": null,
+      "fix": "Use a tag such as en-US."
+    }
+  ],
+  "error": false
+}
