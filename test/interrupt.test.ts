@@ -83,20 +83,62 @@ function assertAtMostOneReport(stdout: string): void {
 
 const EXIT_OF: Record<string, number> = { pass: 0, fail: 1, error: 2 };
 
-/** A complete report's `result` agrees with the exit code; an incomplete one goes with exit 2. */
-function assertResultMatchesExit(stdout: string, code: number | null): any {
+/**
+ * SPEC-7 for a run that is not interrupted and whose helper started and whose stdout stays
+ * usable: stdout is exactly one complete formatted report whose `result` agrees with the
+ * exit code, and an exit 2 report is an error naming the I/O fault. Empty or partial output
+ * is never allowed here (only Ctrl+C, a helper that cannot start, or a failed stdout allow it).
+ */
+function assertCompleteFaultReport(stdout: string, code: number | null): any {
   assertAtMostOneReport(stdout);
-  if (stdout === '') return undefined;
-  let report: any;
-  try {
-    report = JSON.parse(stdout);
-  } catch {
-    assert.equal(code, 2, 'an incomplete report is only allowed with exit 2');
-    return undefined;
-  }
+  const report = parseReport(stdout);
   check(EXIT_OF[report.result] === code, () => `result ${report.result} with exit ${code}`);
+  if (code === 2) {
+    check(
+      Array.isArray(report.diagnostics) && report.diagnostics.some((d: any) => d.ruleId === 'internal/fault' && /^I\/O fault: /.test(d.message)),
+      () => `an error report names the I/O fault: ${summarize(report.diagnostics)}`,
+    );
+  }
   return report;
 }
+
+describe('the stderr-fault report oracle rejects what SPEC-7 forbids (TR-1)', () => {
+  const report = (result: string, diagnostics: unknown[]) =>
+    JSON.stringify({ schemaVersion: 1, tool: 'kumito', version: '0.0.0', command: 'check', result, summary: { errors: diagnostics.length, pendingApprovals: 0 }, diagnostics }, null, 2) + '\n';
+  const ioFault = { ruleId: 'internal/fault', severity: 'error', stage: 'runtime', message: 'I/O fault: EPIPE', locations: [], actual: null, expected: null, fix: null };
+  const otherFault = { ...ioFault, message: 'internal fault: boom' };
+
+  test('empty stdout with exit 2 is rejected', () => {
+    assert.throws(() => assertCompleteFaultReport('', 2));
+  });
+
+  test('a truncated report with exit 2 is rejected', () => {
+    const full = report('error', [ioFault]);
+    for (const cut of ['{\n  "schemaVersion": 1,', full.slice(0, full.length - 3), full.slice(0, full.length - 1)]) {
+      assert.throws(() => assertCompleteFaultReport(cut, 2), JSON.stringify(cut.slice(-20)));
+    }
+  });
+
+  test('a report that is not the formatted single value is rejected', () => {
+    const full = report('error', [ioFault]);
+    assert.throws(() => assertCompleteFaultReport(full + full, 2), 'a second value');
+    assert.throws(() => assertCompleteFaultReport(JSON.stringify(JSON.parse(full)) + '\n', 2), 'not JSON.stringify(value, null, 2)');
+  });
+
+  test('result and exit disagreeing, or exit 2 without the I/O fault, is rejected', () => {
+    assert.throws(() => assertCompleteFaultReport(report('pass', []), 2));
+    assert.throws(() => assertCompleteFaultReport(report('fail', [{ ...ioFault, ruleId: 'css/no-important' }]), 2));
+    assert.throws(() => assertCompleteFaultReport(report('error', [ioFault]), 0));
+    assert.throws(() => assertCompleteFaultReport(report('error', []), 2));
+    assert.throws(() => assertCompleteFaultReport(report('error', [otherFault]), 2));
+  });
+
+  test('complete reports that agree with the exit code are accepted', () => {
+    assert.equal(assertCompleteFaultReport(report('error', [ioFault]), 2).result, 'error');
+    assert.equal(assertCompleteFaultReport(report('pass', []), 0).result, 'pass');
+    assert.equal(assertCompleteFaultReport(report('fail', [{ ...ioFault, ruleId: 'css/no-important', stage: 'source' }]), 1).result, 'fail');
+  });
+});
 
 describe('the test harness collects output from spawn time (C1-4)', () => {
   const WRITER = "process.stdout.write('M' + 'x'.repeat(1 << 20));";
@@ -391,11 +433,8 @@ export function runSession() {
     const r = await runCli(layout.cli, ['check', '--format', 'json'], { cwd: scratchProject(t, minimalProject()), close: ['stderr'] });
     assert.equal(r.timedOut, false);
     assert.equal(r.code, 2);
-    if (r.stdout !== '') {
-      const report = parseReport(r.stdout);
-      assert.equal(report.result, 'error');
-      check(report.diagnostics.some((d: any) => d.ruleId === 'internal/fault' && /^I\/O fault: /.test(d.message)), () => summarize(report.diagnostics));
-    }
+    // No Ctrl+C, the helper started and stdout stays usable: the full error report is required.
+    assert.equal(assertCompleteFaultReport(r.stdout, r.code).result, 'error');
   });
 
   test('(h) stderr closed; an awaited failing progress write -> exit 2 with an error report naming the I/O fault', async (t) => {
@@ -427,11 +466,9 @@ export async function runSession() {
       const r = await runCli(layout.cli, ['check', '--format', 'json'], { cwd: scratchProject(t, minimalProject()), close: ['stderr'] });
       assert.equal(r.timedOut, false);
       assert.equal(r.code, 2, `awaited ${awaited}`);
-      if (awaited || r.stdout !== '') {
-        const report = parseReport(r.stdout);
-        assert.equal(report.result, 'error', `awaited ${awaited}`);
-        check(report.diagnostics.some((d: any) => d.ruleId === 'internal/fault'), () => summarize(report.diagnostics));
-      }
+      // Awaited or not, nothing interrupts the run and stdout stays usable: a complete error report.
+      const report = assertCompleteFaultReport(r.stdout, r.code);
+      assert.equal(report.result, 'error', `awaited ${awaited}`);
     }
   });
 
@@ -466,7 +503,8 @@ export async function runSession() {
 
   // S2-1: a stderr write the run issues after the session returned (on a timer, while the
   // report is held on an unread stdout) must never be followed by exit 0 or 1 if it
-  // failed, and a complete pass/fail report must never be followed by exit 2.
+  // failed, a complete pass/fail report must never be followed by exit 2, and an exit 2
+  // must come with a complete error report (SPEC-7; never empty or truncated JSON).
   const LATE_SESSION = `
 import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -507,11 +545,9 @@ export function runSession(command, config) {
       const failed = existsSync(join(dir, 'late-failed'));
       if (failed) check(r.code === 2, () => `a failed stderr write (${readFileSync(join(dir, 'late-failed'), 'utf8')}) is followed by exit ${r.code}`);
       check(r.code === 2 || r.code === (size === 0 ? 0 : 1), () => `exit ${r.code}`);
-      const report = assertResultMatchesExit(r.stdout, r.code);
-      if (report !== undefined && r.code === 2) {
-        check(report.diagnostics.some((d: any) => d.ruleId === 'internal/fault' && /^I\/O fault: /.test(d.message)), () => 'an error report names the I/O fault');
-      }
-      if (r.code !== 2) check(report !== undefined, () => 'exit 0/1 comes with a complete report');
+      // stdout is held and then released, never closed, and no Ctrl+C is sent: whatever the
+      // exit code, stdout is one complete report agreeing with it (an exit 2 one names the I/O fault).
+      assertCompleteFaultReport(r.stdout, r.code);
     });
   }
 });
