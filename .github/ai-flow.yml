@@ -17,6 +17,8 @@ business_gate:
     - "LICENSE"
     - "catalog/**"
 flow: factory-v2-14
+# Run ci.yml on every code round before the pull request is opened.
+pre_pr_ci: true
 # The work tree has no node_modules; install first (the lockfile is frozen).
 test_command: pnpm install --frozen-lockfile && pnpm test
 test_paths:
