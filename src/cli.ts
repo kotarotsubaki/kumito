@@ -54,8 +54,11 @@
  *   (possibly cut off by Ctrl+C), never a second one. Progress and details go to stderr.
  * - C-4: argument errors, help, version and every `dev` path never print JSON on stdout.
  * - C-5: no raw stack trace is ever written to stdout.
- * - C-7: every terminal path ends in exactly one exit; a failure to write a diagnostic
- *   line to stderr never delays the exit or changes its code.
+ * - C-7: every terminal path ends in exactly one exit. A failure to write a best-effort
+ *   terminal line (the `kumito/interrupted` line, or the escaped line of an unexpected
+ *   exception on a path already exiting 102) never delays the exit or changes its code.
+ *   On an ordinary path a failed stderr write is still a `kumito/io-error` and makes the
+ *   exit 102 (overriding 100/101), as the helper's Write discipline states.
  */
 
 import { spawn, type ChildProcess } from 'node:child_process';
@@ -337,7 +340,8 @@ export function supervise(
  * (H-5: the CLI bootstrap owns them); it only listens to `signal`.
  * Write discipline: every stdout/stderr write is one `write(text, callback)`, and
  * process.exit(code) runs only after that callback ran or the stream emitted 'error', so
- * no output is cut off by an early exit. A failed write (an 'error' event such as EPIPE,
+ * no output is cut off by an early exit (except an abort after the report started, see
+ * interruption below). A failed write (an 'error' event such as EPIPE,
  * or a callback error) on any path (help, version, argument error, dev line, report)
  * makes the exit 102 (`kumito/io-error`), overriding 100/101, and nothing more is written
  * to that stream (SPEC-6 I/O fault). Waiting for the callback never delays Ctrl+C: the
@@ -394,9 +398,10 @@ export function supervise(
  *     the time limit); exit 102. If the abort came before `runSession` was called, do not
  *     call it.
  *   - report started: stop writing and exit 102 at once; never add a diagnostic, never
- *     write a second report. The side that owns the report awaits its `writeReport`
- *     before the final exit, so a held stdout callback released later still yields one
- *     complete report.
+ *     write a second report. Nothing waits for the pending stdout callback (an unread
+ *     pipe can hold it forever), so the report may be cut off; this is the one exception
+ *     to the Write discipline wait above. Awaiting `writeReport` before the final exit
+ *     belongs to the ordinary (non-abort) fault handling only and never delays an abort.
  * - dev: importEntry('dev'), require a function, re-check `signal.aborted` after the
  *   import, `await runDev(config, port, { signal })` (also when already aborted: the
  *   entry sees an aborted signal on entry), outcome mapped to 100/101/102. Abort needs no
