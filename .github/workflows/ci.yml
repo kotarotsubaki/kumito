@@ -3,7 +3,8 @@ name: ci
 on:
   pull_request:
   push:
-    branches: [main]
+    # ai-ci/**: the factory pushes a verification commit here to run the matrix before it opens a pull request.
+    branches: [main, 'ai-ci/**']
 
 permissions:
   contents: read
