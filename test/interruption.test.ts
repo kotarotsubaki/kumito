@@ -531,9 +531,10 @@ describe('supervisor loss (REQ-012)', { timeout: 300_000 }, () => {
     await waitForFile(join(dir, 'ready'), s.run);
     const pid = Number(readFileSync(join(dir, 'pid'), 'utf8'));
     s.run.child.kill('SIGKILL');
-    await waitForMarker(join(dir, 'observed')); // the helper's own marker: the killed supervisor's exit is no reason to give up
-    assert.equal(await waitGone(pid), true, 'the helper ended after the disconnect');
-    assert.equal(messagesIn(dir).length, 0, 'no request was sent: the abort came from the disconnect');
+    // On Windows libuv puts the helper in a kill-on-close job object, so the OS ends it with the supervisor and it never sees the disconnect.
+    if (process.platform !== 'win32') await waitForMarker(join(dir, 'observed')); // the helper's own marker: the killed supervisor's exit is no reason to give up
+    assert.equal(await waitGone(pid), true, 'the helper ended after the supervisor was killed');
+    assert.equal(messagesIn(dir).length, 0, 'no request was sent');
   });
 });
 
