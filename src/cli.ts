@@ -41,7 +41,7 @@
  * - Runtime fault IDs (SPEC-31) are chosen where the failure happens: `kumito/io-error`
  *   (a config file that cannot be read, a failed stdout/stderr write) and
  *   `kumito/internal` (everything unexpected); `kumito/interrupted` marks an interrupted
- *   check/build. `internal/fault` no longer exists.
+ *   check/build.
  *
  * Invariants:
  * - C-1: importing this module has no side effect; only `import.meta.main` runs
@@ -63,8 +63,8 @@
 
 import { spawn, type ChildProcess } from 'node:child_process';
 import { readFileSync } from 'node:fs';
-import type { Writable } from 'node:stream';
-import { escapeArg, fault, outcomeOf, renderJson, renderText, sortDiagnostics } from './config/diagnostics.ts';
+import { Writable } from 'node:stream';
+import { escapeArg, internalError, interrupted, ioError, outcomeOf, renderJson, renderLine, renderText, sortDiagnostics } from './config/diagnostics.ts';
 import { importEntry, type SessionResult } from './config/handoff.ts';
 import { loadConfig } from './config/load.ts';
 import type { Diagnostic } from './types.ts';
@@ -84,11 +84,23 @@ Options:
   --version         Print only the package version
 `;
 const ARG_USAGE = 'Usage: kumito check|build [--config <path>] [--format text|json] | kumito dev [--config <path>] [--port <n>] | kumito --help | kumito --version';
+const INTERRUPT_LIMIT_MS = 3000;
 const HELPER = `
 const [url, ...argv] = process.argv.slice(1);
+const controller = new AbortController();
+const abort = () => controller.abort();
+process.on('SIGINT', abort);
+process.on('SIGTERM', abort);
+process.on('message', (message) => {
+  if (message?.type === 'kumito:shutdown') abort();
+});
+process.on('disconnect', () => {
+  abort();
+  setTimeout(() => process.exit(102), ${INTERRUPT_LIMIT_MS}).unref();
+});
 try {
   const cli = await import(url);
-  await cli.helper(argv);
+  await cli.helper(argv, controller.signal);
 } catch {
   process.exit(102);
 }
@@ -104,24 +116,32 @@ function packageVersion(): string {
   return value.version;
 }
 
-async function writeAndExit(stream: Writable, text: string, code: number): Promise<void> {
-  await new Promise<void>((resolve) => {
+async function writeText(stream: Writable, text: string, native = false): Promise<boolean> {
+  return new Promise<boolean>((resolve) => {
     let settled = false;
-    const done = (failed: boolean): void => {
+    const done = (ok: boolean): void => {
       if (settled) return;
       settled = true;
-      stream.off('error', onError);
-      process.exit(failed ? 102 : code);
-      resolve();
+      if (ok) stream.off('error', onError);
+      resolve(ok);
     };
-    const onError = (): void => done(true);
-    stream.once('error', onError);
+    const onError = (): void => done(false);
     try {
-      stream.write(text, (error?: Error | null) => done(error !== undefined && error !== null));
+      stream.once('error', onError);
+      const write = (native ? Writable.prototype.write : stream.write) as (
+        this: Writable,
+        chunk: string,
+        callback: (error?: Error | null) => void,
+      ) => boolean;
+      write.call(stream, text, (error?: Error | null) => done(error === undefined || error === null));
     } catch {
-      done(true);
+      done(false);
     }
   });
+}
+
+function writeLine(diagnostic: Diagnostic): Promise<boolean> {
+  return writeText(process.stderr, renderLine(diagnostic), true);
 }
 
 type StderrMonitor = { readonly failed: boolean; settle(): Promise<void> };
@@ -305,18 +325,28 @@ export function supervise(
   const interrupt = (): void => {
     if (interrupted) return;
     interrupted = true;
+    if (child === undefined) process.exit(2);
+    const spawned = child;
     try {
-      child?.kill('SIGKILL');
-    } finally {
-      process.exit(2);
+      spawned.send({ type: 'kumito:shutdown' }, () => {});
+    } catch {
+      // The timer below is the bound even when the request cannot be sent.
     }
+    setTimeout(() => {
+      try {
+        spawned.kill('SIGKILL');
+      } finally {
+        process.exit(2);
+      }
+    }, options?.interruptLimitMs ?? INTERRUPT_LIMIT_MS);
   };
-  process.once('SIGINT', interrupt);
+  process.on('SIGINT', interrupt);
+  process.on('SIGTERM', interrupt);
   try {
     child = spawn(
       options?.execPath ?? process.execPath,
       ['--input-type=module', '--eval', HELPER, '--', import.meta.url, ...argv],
-      { stdio: 'inherit', windowsHide: true },
+      { stdio: ['inherit', 'inherit', 'inherit', 'ipc'], windowsHide: true },
     );
   } catch {
     process.exit(2);
@@ -418,13 +448,57 @@ export function supervise(
  *   (exit 102; C-4, C-5, C-7).
  * Failure: never rejects to its caller; every path ends in process.exit.
  */
-export async function helper(argv: string[], signal?: AbortSignal): Promise<void> {
+export async function helper(argv: string[], signal = new AbortController().signal): Promise<void> {
   let current: ParsedArgs | undefined;
-  let reportStarted = false;
+  let faulted = false;
+  let reportClaimed = false;
+  let stdoutStarted = false;
   let stderrMonitor: StderrMonitor | undefined;
+  let interruptedPromise: Promise<void> | undefined;
+  let sessionRunning = false;
+  let sessionDone: Promise<void> = Promise.resolve();
+  let resolveSession: () => void = () => {};
+
+  const exitNormal = (code: number): void => {
+    if (!faulted) process.exit(code);
+  };
+  const writeAndExit = async (stream: Writable, text: string, code: number): Promise<void> => {
+    if (!await writeText(stream, text)) process.exit(102);
+    exitNormal(code);
+  };
+  const interruptedExit = (): Promise<void> => {
+    interruptedPromise ??= (async (): Promise<void> => {
+      if (stderrMonitor !== undefined) await stderrMonitor.settle();
+      await writeLine(interrupted('interrupted before the command finished'));
+      process.exit(102);
+    })();
+    return interruptedPromise;
+  };
+
+  const writeReport = async (
+    command: 'check' | 'build',
+    format: 'text' | 'json',
+    diagnostics: Diagnostic[],
+    error: boolean,
+  ): Promise<number> => {
+    if (signal.aborted) {
+      await interruptedExit();
+      return 102;
+    }
+    const sorted = sortDiagnostics(diagnostics);
+    const outcome = outcomeOf(sorted, error);
+    const text = format === 'json' ? renderJson(command, packageVersion(), outcome, sorted) : renderText(sorted);
+    stdoutStarted = true;
+    if (!await writeText(process.stdout, text)) {
+      await writeLine(ioError('I/O fault: writing the report to stdout failed'));
+      process.exit(102);
+    }
+    return outcome === 'pass' ? 100 : outcome === 'fail' ? 101 : 102;
+  };
 
   const emitReport = async (
     command: 'check' | 'build',
+    format: 'text' | 'json',
     initialDiagnostics: Diagnostic[],
     initialError: boolean,
   ): Promise<void> => {
@@ -433,31 +507,53 @@ export async function helper(argv: string[], signal?: AbortSignal): Promise<void
     if (stderrMonitor !== undefined) {
       await stderrMonitor.settle();
       if (stderrMonitor.failed) {
-        diagnostics = [...diagnostics, fault('I/O fault: writing to stderr failed')];
+        diagnostics = [...diagnostics, ioError('I/O fault: writing to stderr failed')];
         error = true;
       }
     }
-    const sorted = sortDiagnostics(diagnostics);
-    const outcome = outcomeOf(sorted, error);
-    const text = command === 'check' || command === 'build'
-      ? current !== undefined && (current.kind === 'check' || current.kind === 'build') && current.format === 'json'
-        ? renderJson(command, packageVersion(), outcome, sorted)
-        : renderText(sorted)
-      : renderText(sorted);
-    await writeAndExit(process.stdout, text, outcome === 'pass' ? 100 : outcome === 'fail' ? 101 : 102);
-  };
-
-  const unexpected = (reason: unknown): void => {
-    if (reportStarted) return;
-    if (current !== undefined && (current.kind === 'check' || current.kind === 'build')) {
-      reportStarted = true;
-      void emitReport(current.kind, [fault(`internal fault: ${reasonOf(reason)}`)], true).catch(() => process.exit(102));
+    if (faulted) return;
+    if (signal.aborted) {
+      await interruptedExit();
       return;
     }
-    process.exit(102);
+    reportClaimed = true;
+    const code = await writeReport(command, format, diagnostics, error);
+    exitNormal(code);
   };
-  process.on('uncaughtException', unexpected);
-  process.on('unhandledRejection', unexpected);
+
+  const unexpected = async (reason: unknown): Promise<void> => {
+    if (faulted) return;
+    faulted = true;
+    const session = current !== undefined && (current.kind === 'check' || current.kind === 'build')
+      ? { command: current.kind, format: current.format }
+      : undefined;
+    if (session !== undefined && signal.aborted && stdoutStarted) process.exit(102);
+    const owned = session !== undefined && !reportClaimed && !signal.aborted;
+    if (owned) reportClaimed = true;
+    try {
+      await writeLine(internalError(`unexpected exception: ${escapeArg(reasonOf(reason), 128)}`));
+      if (session !== undefined && signal.aborted && !stdoutStarted) {
+        if (sessionRunning) await sessionDone;
+        await interruptedExit();
+        return;
+      }
+      if (owned && session !== undefined) {
+        await writeReport(session.command, session.format, [internalError(`internal fault: ${reasonOf(reason)}`)], true);
+      }
+    } catch {
+      // The terminal exit is required even when reporting the fault itself fails.
+    } finally {
+      process.exit(102);
+    }
+  };
+  const onUnexpected = (reason: unknown): void => {
+    void unexpected(reason);
+  };
+  process.on('uncaughtException', onUnexpected);
+  process.on('unhandledRejection', onUnexpected);
+  signal.addEventListener('abort', () => {
+    if (current !== undefined && (current.kind === 'check' || current.kind === 'build') && stdoutStarted) process.exit(102);
+  });
 
   try {
     const parsed = parseArgs(argv);
@@ -478,11 +574,13 @@ export async function helper(argv: string[], signal?: AbortSignal): Promise<void
       try {
         const entry = await importEntry('dev') as Record<string, unknown>;
         if (typeof entry.runDev !== 'function') throw new Error('runDev is not exported as a function');
-        const outcome = await entry.runDev(parsed.config, parsed.port);
+        const outcome = await entry.runDev(parsed.config, parsed.port, { signal });
         if (outcome !== 'pass' && outcome !== 'fail' && outcome !== 'error') throw new Error('runDev returned a malformed outcome');
-        process.exit(outcome === 'pass' ? 100 : outcome === 'fail' ? 101 : 102);
+        exitNormal(outcome === 'pass' ? 100 : outcome === 'fail' ? 101 : 102);
       } catch (error) {
-        await writeAndExit(process.stderr, `kumito: dev server is not available: ${escapeArg(reasonOf(error), 128)}\n`, 102);
+        if (faulted) return;
+        const diagnostic = internalError(`dev server is not available: ${escapeArg(reasonOf(error), 128)}`);
+        await writeAndExit(process.stderr, renderLine(diagnostic), 102);
       }
       return;
     }
@@ -499,24 +597,42 @@ export async function helper(argv: string[], signal?: AbortSignal): Promise<void
     } else {
       stderrMonitor = monitorStderr();
       try {
-        const entry = await importEntry('session') as Record<string, unknown>;
-        if (typeof entry.runSession !== 'function') throw new Error('runSession is not exported as a function');
-        const result = await entry.runSession(parsed.kind, loaded.config, parsed.format) as SessionResult | null;
-        if (result === null || typeof result !== 'object' || !Array.isArray(result.diagnostics) || typeof result.error !== 'boolean') {
-          throw new Error('runSession returned a malformed result');
+        if (!signal.aborted) {
+          const entry = await importEntry('session') as Record<string, unknown>;
+          if (!signal.aborted) {
+            if (typeof entry.runSession !== 'function') throw new Error('runSession is not exported as a function');
+            sessionDone = new Promise<void>((resolve) => {
+              resolveSession = resolve;
+            });
+            sessionRunning = true;
+            try {
+              const result = await entry.runSession(parsed.kind, loaded.config, parsed.format, {
+                configFile: loaded.configFile,
+                signal,
+              }) as SessionResult | null;
+              if (result === null || typeof result !== 'object' || !Array.isArray(result.diagnostics) || typeof result.error !== 'boolean') {
+                throw new Error('runSession returned a malformed result');
+              }
+              diagnostics = result.diagnostics;
+              error = result.error;
+            } finally {
+              sessionRunning = false;
+              resolveSession();
+            }
+          }
         }
-        diagnostics = result.diagnostics;
-        error = result.error;
       } catch (cause) {
-        diagnostics = [fault(`internal fault: ${reasonOf(cause)}`)];
+        diagnostics = [internalError(`internal fault: ${reasonOf(cause)}`)];
         error = true;
       }
     }
-    if (reportStarted) return;
-    reportStarted = true;
-    await emitReport(parsed.kind, diagnostics, error);
+    if (signal.aborted) {
+      await interruptedExit();
+      return;
+    }
+    await emitReport(parsed.kind, parsed.format, diagnostics, error);
   } catch (error) {
-    unexpected(error);
+    await unexpected(error);
   }
 }
 

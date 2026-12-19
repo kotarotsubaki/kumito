@@ -10,8 +10,8 @@
  *
  * Contract (shared by all functions below):
  * - D-1 (purity): inputs are never mutated; no I/O; same input -> same output bytes.
- * - D-2 (fault id): faults use ruleId `internal/fault`, stage `runtime`, no locations.
- *   It is a diagnostic id, not a catalog rule (OQ-1; reported on #3 as a gap).
+ * - D-2 (fault id): runtime faults use the SPEC-31 `kumito/*` IDs, stage `runtime`,
+ *   no locations. They are diagnostic IDs, not catalog rules.
  */
 
 import type { Diagnostic } from '../types.ts';
@@ -141,7 +141,7 @@ export function sortDiagnostics(list: Diagnostic[]): Diagnostic[] {
  * pass/fail/error one-to-one to exit 0/1/2. Pure; never throws.
  */
 export function outcomeOf(diagnostics: Diagnostic[], error: boolean): 'pass' | 'fail' | 'error' {
-  if (error || diagnostics.some((d) => d.ruleId === 'config/invalid' || d.ruleId === 'internal/fault')) return 'error';
+  if (error || diagnostics.some((d) => d.ruleId === 'config/invalid' || d.stage === 'runtime')) return 'error';
   return diagnostics.length === 0 ? 'pass' : 'fail';
 }
 
@@ -211,9 +211,11 @@ export function renderJson(
  *   fix are written as `\r`, `\n`, `\u2028`, `\u2029`, so a value never adds or splits a
  *   line.
  */
+function escape(value: string): string {
+  return value.replaceAll('\r', '\\r').replaceAll('\n', '\\n').replaceAll('\u2028', '\\u2028').replaceAll('\u2029', '\\u2029');
+}
+
 export function renderText(sortedDiagnostics: Diagnostic[]): string {
-  const escape = (value: string): string =>
-    value.replaceAll('\r', '\\r').replaceAll('\n', '\\n').replaceAll('\u2028', '\\u2028').replaceAll('\u2029', '\\u2029');
   const lines: string[] = [];
   let errors = 0;
   let pending = 0;
@@ -283,16 +285,9 @@ export function configInvalid(
   };
 }
 
-/*
- * Transitional (REQ-001): removed by the implementation step; call sites move to
- * ioError / internalError by cause, never by a global rename.
- * Post (REQ-019, D-2): { ruleId: 'internal/fault', severity: 'error', stage: 'runtime',
- *   message, locations: [], actual: null, expected: null, fix: null }.
- *   Callers start `message` with 'I/O fault: ' or 'internal fault: '.
- */
-export function fault(message: string): Diagnostic {
+function runtimeFault(ruleId: string, message: string): Diagnostic {
   return {
-    ruleId: 'internal/fault',
+    ruleId,
     severity: 'error',
     stage: 'runtime',
     message,
@@ -308,7 +303,7 @@ export function fault(message: string): Diagnostic {
  * environment failed" from "the tool is wrong" from "the user stopped it". The caller
  * knows the cause at the place of failure, so the ID is chosen by picking the
  * constructor; it is never derived from message text (REQ-001 to REQ-004). These three
- * constructors replace `fault()` (`internal/fault` is removed).
+ * constructors select the ID at the point where the cause is known.
  *
  * Contract (shared by ioError, internalError and interrupted):
  * - Pre: `message` is one line of text (callers start it with 'I/O fault: ' or
@@ -325,15 +320,15 @@ export function fault(message: string): Diagnostic {
  *   or SIGTERM ended the command before the report started (cli.ts C-2 exception).
  */
 export function ioError(message: string): Diagnostic {
-  throw new Error('Not implemented');
+  return runtimeFault('kumito/io-error', message);
 }
 
 export function internalError(message: string): Diagnostic {
-  throw new Error('Not implemented');
+  return runtimeFault('kumito/internal', message);
 }
 
 export function interrupted(message: string): Diagnostic {
-  throw new Error('Not implemented');
+  return runtimeFault('kumito/interrupted', message);
 }
 
 /*
@@ -348,5 +343,5 @@ export function interrupted(message: string): Diagnostic {
  * Diagnostic.
  */
 export function renderLine(d: Diagnostic): string {
-  throw new Error('Not implemented');
+  return `kumito: ${d.severity} ${d.ruleId} ${escape(d.message)}\n`;
 }

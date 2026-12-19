@@ -37,10 +37,10 @@
  *   writes output; never serializes the parsed value; reads the file at most once.
  */
 
-import { readFileSync } from 'node:fs';
-import { basename, dirname, resolve } from 'node:path';
+import { readFileSync, statSync } from 'node:fs';
+import { basename, dirname, relative, resolve, sep } from 'node:path';
 import type { Diagnostic, EffectiveConfig } from '../types.ts';
-import { configInvalid, fault } from './diagnostics.ts';
+import { configInvalid, escapeArg, internalError, ioError } from './diagnostics.ts';
 import type { ConfigFile } from './handoff.ts';
 import { parseJsonc } from './jsonc.ts';
 import { positionsOf } from './position.ts';
@@ -69,7 +69,12 @@ export const MISSING_CONFIG_ERROR_CODES: ReadonlySet<string> = new Set<string>([
  *   Pure; never throws.
  */
 export function validationFault(error: unknown, basename: string): Diagnostic {
-  throw new Error('Not implemented');
+  const code = error instanceof Error ? (error as NodeJS.ErrnoException).code : undefined;
+  if (typeof code === 'string' && /^E[A-Z0-9]+$/.test(code)) {
+    return ioError(`I/O fault: cannot validate the config file ${basename}: ${code}`);
+  }
+  const reason = error instanceof Error ? error.message : String(error);
+  return internalError(`internal fault: cannot validate the config file ${basename}: ${escapeArg(reason, 128)}`);
 }
 
 /*
@@ -95,20 +100,28 @@ export function loadConfig(
   configArg: string | undefined,
   cwd: string,
 ):
-  | { kind: 'ok'; config: EffectiveConfig }
+  | { kind: 'ok'; config: EffectiveConfig; configFile: ConfigFile }
   | { kind: 'invalid'; diagnostics: Diagnostic[] }
   | { kind: 'fault'; diagnostic: Diagnostic } {
   const name = configArg ?? 'kumito.config.jsonc';
   const absolute = resolve(cwd, name);
+  const projectRoot = dirname(absolute);
   let bytes: Buffer;
+  let configFile: ConfigFile;
   try {
+    const stat = statSync(absolute);
     bytes = readFileSync(absolute);
+    configFile = {
+      name: relative(projectRoot, absolute).split(sep).join('/'),
+      size: stat.size,
+      mtimeMs: stat.mtimeMs,
+    };
   } catch (error) {
     const code = (error as NodeJS.ErrnoException | null)?.code ?? 'UNKNOWN';
     if (MISSING_CONFIG_ERROR_CODES.has(code)) {
       return { kind: 'invalid', diagnostics: [configInvalid(`config file not found: ${name}`)] };
     }
-    return { kind: 'fault', diagnostic: fault(`I/O fault: cannot read the config file ${basename(absolute)}: ${code}`) };
+    return { kind: 'fault', diagnostic: ioError(`I/O fault: cannot read the config file ${basename(absolute)}: ${code}`) };
   }
 
   let text: string;
@@ -126,11 +139,10 @@ export function loadConfig(
     };
   }
   try {
-    const validated = validateConfig(parsed.value, dirname(absolute));
-    if (validated.ok) return { kind: 'ok', config: validated.config };
+    const validated = validateConfig(parsed.value, projectRoot);
+    if (validated.ok) return { kind: 'ok', config: validated.config, configFile };
     return { kind: 'invalid', diagnostics: validated.diagnostics };
   } catch (error) {
-    const code = (error as NodeJS.ErrnoException | null)?.code ?? 'UNKNOWN';
-    return { kind: 'fault', diagnostic: fault(`I/O fault: cannot validate the config file ${basename(absolute)}: ${code}`) };
+    return { kind: 'fault', diagnostic: validationFault(error, basename(absolute)) };
   }
 }

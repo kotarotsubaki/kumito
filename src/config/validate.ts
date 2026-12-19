@@ -69,7 +69,7 @@ const MISSING_TARGET_CODES = new Set(['ENOENT', 'ENOTDIR', 'ELOOP', 'ENAMETOOLON
  *   access, no realpath. Pure; never throws for such input.
  */
 export function resolveOutDir(projectRoot: string, outDir: string): string {
-  throw new Error('Not implemented');
+  return join(projectRoot, ...outDir.split('/'));
 }
 
 /*
@@ -258,7 +258,7 @@ export function validateConfig(
   }
   if (!outDirValid) bad('outDir', 'invalid output path', outDir, 'a relative path with .. only as a leading run');
   if (outDirValid && typeof outDir === 'string') {
-    const outAbsolute = join(projectRoot, ...outSegments);
+    const outAbsolute = resolveOutDir(projectRoot, outDir);
     const overlapsRoot = outAbsolute === projectRoot || isInside(projectRoot, outAbsolute);
     const overlapsSource = srcDirValid &&
       (outAbsolute === srcAbsolute || isInside(outAbsolute, srcAbsolute) || isInside(srcAbsolute, outAbsolute));
