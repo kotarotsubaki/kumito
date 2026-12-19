@@ -432,8 +432,8 @@ export function supervise(
  *     pipe can hold it forever), so the report may be cut off; this is the one exception
  *     to the Write discipline wait above. Awaiting `writeReport` before the final exit
  *     belongs to the ordinary (non-abort) fault handling only and never delays an abort.
- * - dev: importEntry('dev'), require a function, re-check `signal.aborted` after the
- *   import, `await runDev(config, port, { signal })` (also when already aborted: the
+ * - dev: importEntry('dev'), require a function, `await runDev(config, port, { signal })`
+ *   (also when already aborted: the
  *   entry sees an aborted signal on entry), outcome mapped to 100/101/102. Abort needs no
  *   special case: the helper waits for `runDev` to settle and maps its outcome (`pass`
  *   gives 100). A missing or malformed dev entry (absent module, failed import,
