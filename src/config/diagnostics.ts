@@ -131,9 +131,14 @@ export function sortDiagnostics(list: Diagnostic[]): Diagnostic[] {
 }
 
 /*
- * Post (SPEC-5/6, REQ-013): 'error' when `error` or a config/fault diagnostic is
- * present; else 'fail' when any diagnostic exists (severity `error` or
- * `pending-approval`); else 'pass'. The CLI maps pass/fail/error one-to-one to exit 0/1/2.
+ * Why: every runtime fault (SPEC-31 `kumito/*` IDs) must end the command with exit 2
+ * even when a session forgets to set `SessionResult.error`; deriving that from the
+ * diagnostic's stage keeps the rule in one place.
+ * Post (SPEC-5/6, SPEC-31, REQ-005): 'error' when `error` is true, or any diagnostic has
+ * ruleId `config/invalid`, or any diagnostic has stage `runtime`; else 'fail' when any
+ * diagnostic exists (severity `error` or `pending-approval`); else 'pass'. So a runtime
+ * diagnostic gives 'error' (exit 2) even with `error: false`. The CLI maps
+ * pass/fail/error one-to-one to exit 0/1/2. Pure; never throws.
  */
 export function outcomeOf(diagnostics: Diagnostic[], error: boolean): 'pass' | 'fail' | 'error' {
   if (error || diagnostics.some((d) => d.ruleId === 'config/invalid' || d.ruleId === 'internal/fault')) return 'error';
@@ -279,6 +284,8 @@ export function configInvalid(
 }
 
 /*
+ * Transitional (REQ-001): removed by the implementation step; call sites move to
+ * ioError / internalError by cause, never by a global rename.
  * Post (REQ-019, D-2): { ruleId: 'internal/fault', severity: 'error', stage: 'runtime',
  *   message, locations: [], actual: null, expected: null, fix: null }.
  *   Callers start `message` with 'I/O fault: ' or 'internal fault: '.
@@ -296,6 +303,27 @@ export function fault(message: string): Diagnostic {
   };
 }
 
+/*
+ * Why: SPEC-31 gives runtime faults distinct IDs so an AI reading the output can tell "the
+ * environment failed" from "the tool is wrong" from "the user stopped it". The caller
+ * knows the cause at the place of failure, so the ID is chosen by picking the
+ * constructor; it is never derived from message text (REQ-001 to REQ-004). These three
+ * constructors replace `fault()` (`internal/fault` is removed).
+ *
+ * Contract (shared by ioError, internalError and interrupted):
+ * - Pre: `message` is one line of text (callers start it with 'I/O fault: ' or
+ *   'internal fault: ' where the old text fits; existing message texts are kept).
+ * - Post: { ruleId, severity: 'error', stage: 'runtime', message, locations: [],
+ *   actual: null, expected: null, fix: null } with ruleId `kumito/io-error`,
+ *   `kumito/internal` and `kumito/interrupted` respectively. A new object per call.
+ * - Failure: none; pure, never throws.
+ * - ioError: the configuration file cannot be read (other than "not found"), a
+ *   filesystem failure during configuration validation, a failed write to stderr or
+ *   stdout. internalError: a missing session/dev entry, a failed import, an export that
+ *   is not a function, a malformed returned value, any unexpected exception or
+ *   rejection (also a non-filesystem exception during validation). interrupted: Ctrl+C
+ *   or SIGTERM ended the command before the report started (cli.ts C-2 exception).
+ */
 export function ioError(message: string): Diagnostic {
   throw new Error('Not implemented');
 }
@@ -308,6 +336,17 @@ export function interrupted(message: string): Diagnostic {
   throw new Error('Not implemented');
 }
 
+/*
+ * Why: a stderr line for a fault that has no report (dev, an interruption, a failed
+ * report) must have the same shape as one line of `renderText`, without inventing a
+ * second format (SPEC-10); the `N errors, M pending approvals` summary belongs to a
+ * report, not to a single line.
+ * How: shares the module-level escape of `renderText`, so `renderText` stays byte-identical.
+ * Contract: Post: `kumito: <severity> <ruleId> <escaped message>\n`, the SPEC-10 form of
+ * a diagnostic without a position, exactly one line, no summary line; CR, LF, U+2028 and
+ * U+2029 in `message` are escaped, never raw. Pure; never throws for a well-formed
+ * Diagnostic.
+ */
 export function renderLine(d: Diagnostic): string {
   throw new Error('Not implemented');
 }

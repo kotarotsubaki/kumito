@@ -16,14 +16,23 @@
  *   `config file not found: <name>`, `<name>` being `configArg` exactly as typed (not
  *   normalized or resolved), or `kumito.config.jsonc` when absent. Never a fault.
  * - L-3 (unreadable): any other read error code (EACCES, EPERM, EIO, EMFILE, ...) gives
- *   `fault('I/O fault: cannot read the config file <basename>: <code>')`, naming the
- *   existing file relative to its project root rather than using the typed path.
+ *   `ioError('I/O fault: cannot read the config file <basename>: <code>')`
+ *   (`kumito/io-error`), naming the existing file relative to its project root rather
+ *   than using the typed path. The `statSync` taken immediately before the read is
+ *   classified exactly like the read (same catch, same code set).
  * - L-4 (content): invalid UTF-8 -> one `config/invalid` ("not valid UTF-8"); a leading
  *   BOM is dropped and accepted (OQ-6); a JSONC defect -> one `config/invalid` whose
  *   message adds `line L, column C` (positionsOf), still with `locations: []` (SPEC-7).
  * - L-5 (validation): otherwise the result of validateConfig; a file-system error it
  *   throws (only genuine I/O failures; unresolvable targets such as ELOOP are already
- *   `config/invalid` per validate.ts V-5) becomes a fault (I/O fault).
+ *   `config/invalid` per validate.ts V-5) becomes `ioError` (I/O fault); any other
+ *   exception (a TypeError, a bug) becomes `internalError` (`kumito/internal`); see
+ *   `validationFault`.
+ * - L-7 (handoff): on success the result carries `configFile = { name, size, mtimeMs }`:
+ *   `name` is the config file path relative to `config.projectRoot` with '/' separators
+ *   (the project root is the file's own directory, so it is the file's basename);
+ *   `size` and `mtimeMs` come from the one `statSync` taken immediately before the single
+ *   read. The bytes are not handed over; the session must not open the file again (H-1).
  * - L-6 (failure guarantee): never throws for file-system or content problems; never
  *   writes output; never serializes the parsed value; reads the file at most once.
  */
@@ -47,6 +56,18 @@ export const MISSING_CONFIG_ERROR_CODES: ReadonlySet<string> = new Set<string>([
   'ERR_INVALID_ARG_VALUE',
 ]);
 
+/*
+ * Why: "validation threw" can be a real filesystem failure (the environment's fault) or a
+ * bug in this tool; SPEC-31 gives them different IDs and the ID must not depend on
+ * message text (REQ-002, REQ-003).
+ * Contract: Pre: `error` is whatever `validateConfig` threw; `basename` is the config
+ *   file's basename. Post: an `Error` whose `code` is a string matching /^E[A-Z0-9]+$/
+ *   (errno style: EACCES, EIO, EMFILE; Node `ERR_*` codes do not match) gives
+ *   `ioError('I/O fault: cannot validate the config file <basename>: <code>')`; anything
+ *   else (a TypeError, a non-Error, an `ERR_*` code) gives
+ *   `internalError('internal fault: cannot validate the config file <basename>: <reason>')`.
+ *   Pure; never throws.
+ */
 export function validationFault(error: unknown, basename: string): Diagnostic {
   throw new Error('Not implemented');
 }
@@ -55,9 +76,12 @@ export function validationFault(error: unknown, basename: string): Diagnostic {
  * Pre: `cwd` is an absolute directory path; `configArg` is the raw `--config` value
  *   (non-empty, as parseArgs guarantees) or undefined.
  * Post: exactly one of
- *   - { kind: 'ok', config }: a valid EffectiveConfig (validate.ts),
+ *   - { kind: 'ok', config, configFile }: a valid EffectiveConfig (validate.ts) and the
+ *     L-7 `configFile` of the same successful call,
  *   - { kind: 'invalid', diagnostics }: one or more `config/invalid` (L-2, L-4, L-5),
- *   - { kind: 'fault', diagnostic }: one `internal/fault` (L-3, L-5).
+ *   - { kind: 'fault', diagnostic }: one runtime diagnostic, `kumito/io-error` or
+ *     `kumito/internal` (L-3, L-5).
+ * Invariant: `EffectiveConfig` keeps exactly its existing keys (src/types.ts unchanged).
  * Failure: L-6.
  */
 export function loadConfig(
