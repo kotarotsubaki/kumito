@@ -32,6 +32,9 @@
 import type { Diagnostic } from '../types.ts';
 
 export type SessionResult = { diagnostics: Diagnostic[]; error: boolean };
+export type ConfigFile = { name: string; size: number; mtimeMs: number };
+export type SessionContext = { configFile: ConfigFile; signal: AbortSignal };
+export type DevContext = { signal: AbortSignal };
 
 /*
  * Pre: `kind` is 'session' or 'dev'.

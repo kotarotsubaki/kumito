@@ -264,7 +264,7 @@ export function parseArgs(argv: string[]): ParsedArgs {
  */
 export function supervise(
   argv: string[],
-  options?: { execPath?: string },
+  options?: { execPath?: string; interruptLimitMs?: number },
 ): { interrupt(): void } {
   let child: ChildProcess | undefined;
   let interrupted = false;
@@ -347,7 +347,7 @@ export function supervise(
  *   to stderr as one escaped line; exit 102 (C-4, C-5).
  * Failure: never rejects to its caller; every path ends in process.exit.
  */
-export async function helper(argv: string[]): Promise<void> {
+export async function helper(argv: string[], signal?: AbortSignal): Promise<void> {
   let current: ParsedArgs | undefined;
   let reportStarted = false;
   let stderrMonitor: StderrMonitor | undefined;

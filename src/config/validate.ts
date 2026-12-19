@@ -59,6 +59,10 @@ const REDIRECT_KEY = new RegExp(`^(?:/${NAME})+/$`);
 const REDIRECT_VALUE = new RegExp(`^/(?:${NAME}/)*$`);
 const MISSING_TARGET_CODES = new Set(['ENOENT', 'ENOTDIR', 'ELOOP', 'ENAMETOOLONG']);
 
+export function resolveOutDir(projectRoot: string, outDir: string): string {
+  throw new Error('Not implemented');
+}
+
 /*
  * Post (REQ-008): true iff `s` is non-empty, has no '\', and splitting on '/' yields no
  * empty, '.' or '..' segment. So leading './', leading '/', trailing '/' and '//' are

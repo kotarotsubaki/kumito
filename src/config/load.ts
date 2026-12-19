@@ -32,6 +32,7 @@ import { readFileSync } from 'node:fs';
 import { basename, dirname, resolve } from 'node:path';
 import type { Diagnostic, EffectiveConfig } from '../types.ts';
 import { configInvalid, fault } from './diagnostics.ts';
+import type { ConfigFile } from './handoff.ts';
 import { parseJsonc } from './jsonc.ts';
 import { positionsOf } from './position.ts';
 import { validateConfig } from './validate.ts';
@@ -46,6 +47,10 @@ export const MISSING_CONFIG_ERROR_CODES: ReadonlySet<string> = new Set<string>([
   'ERR_INVALID_ARG_VALUE',
 ]);
 
+export function validationFault(error: unknown, basename: string): Diagnostic {
+  throw new Error('Not implemented');
+}
+
 /*
  * Pre: `cwd` is an absolute directory path; `configArg` is the raw `--config` value
  *   (non-empty, as parseArgs guarantees) or undefined.
@@ -55,6 +60,13 @@ export const MISSING_CONFIG_ERROR_CODES: ReadonlySet<string> = new Set<string>([
  *   - { kind: 'fault', diagnostic }: one `internal/fault` (L-3, L-5).
  * Failure: L-6.
  */
+export function loadConfig(
+  configArg: string | undefined,
+  cwd: string,
+):
+  | { kind: 'ok'; config: EffectiveConfig; configFile: ConfigFile }
+  | { kind: 'invalid'; diagnostics: Diagnostic[] }
+  | { kind: 'fault'; diagnostic: Diagnostic };
 export function loadConfig(
   configArg: string | undefined,
   cwd: string,

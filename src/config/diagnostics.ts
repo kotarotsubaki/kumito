@@ -295,3 +295,19 @@ export function fault(message: string): Diagnostic {
     fix: null,
   };
 }
+
+export function ioError(message: string): Diagnostic {
+  throw new Error('Not implemented');
+}
+
+export function internalError(message: string): Diagnostic {
+  throw new Error('Not implemented');
+}
+
+export function interrupted(message: string): Diagnostic {
+  throw new Error('Not implemented');
+}
+
+export function renderLine(d: Diagnostic): string {
+  throw new Error('Not implemented');
+}
