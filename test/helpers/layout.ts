@@ -238,6 +238,15 @@ export async function waitForFile(path: string, run: Collected, ms = 60_000): Pr
   }
 }
 
+/** Waits (bounded) for `path` to exist without watching any process: for a marker whose writer may outlive the one that was killed. */
+export async function waitForMarker(path: string, ms = 60_000): Promise<void> {
+  const until = performance.now() + ms;
+  while (!existsSync(path)) {
+    if (performance.now() > until) throw new Error(`timed out waiting for ${path}`);
+    await delay(10);
+  }
+}
+
 /** Waits until process `pid` no longer exists (bounded); returns whether it is gone. */
 export async function waitGone(pid: number, ms = 10_000): Promise<boolean> {
   const until = performance.now() + ms;

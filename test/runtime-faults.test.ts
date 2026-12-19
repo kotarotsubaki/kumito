@@ -101,7 +101,7 @@ describe('the constructors replace fault() (REQ-001, REQ-004)', () => {
     assert.equal('fault' in diagnosticsModule, false, 'fault is replaced by two (three) constructors');
   });
 
-  test('"internal/fault" appears nowhere in src/ or test/ (comments and tests included)', () => {
+  test('the removed fault rule id appears nowhere in src/ or test/ (comments and tests included)', () => {
     const needle = ['internal', 'fault'].join('/');
     const hits: string[] = [];
     const walk = (dir: string): void => {

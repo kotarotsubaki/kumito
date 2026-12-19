@@ -323,7 +323,7 @@ describe('the output-directory resolver (REQ-022)', () => {
 describe('handoff.ts states the contract (REQ-006, REQ-019 to REQ-021)', () => {
   const text = fs.readFileSync(join(import.meta.dirname, '..', 'src', 'config', 'handoff.ts'), 'utf8');
 
-  test('H-1 and H-2 carry the context argument; H-5 is new; H-3 names the runtime stage and not internal/fault', () => {
+  test('H-1 and H-2 carry the context argument; H-5 is new; H-3 names the runtime stage and not the removed fault id', () => {
     assert.match(text, /H-1[\s\S]*context: \{ configFile: \{ name: string; size: number;[\s*]+mtimeMs: number \}; signal: AbortSignal \}/);
     assert.match(text, /H-2[\s\S]*context: \{ signal: AbortSignal \}/);
     assert.match(text, /H-5/);

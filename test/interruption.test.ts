@@ -34,6 +34,7 @@ import {
   scratchProject,
   sourceLayout,
   waitForFile,
+  waitForMarker,
   waitGone,
   type Context,
   type Layout,
@@ -77,6 +78,11 @@ function supervised(
     return at;
   };
   return { run, dir, fire };
+}
+
+/** Waits until `ms` have passed since `since` (a performance.now() reading): the deadline oracle, not a readiness assumption. */
+async function untilElapsed(since: number, ms: number): Promise<void> {
+  while (performance.now() - since < ms) await delay(10);
 }
 
 /** Waits for the stand-in's `ready`, requests an interrupt, and returns the exit and the time it took. */
@@ -160,7 +166,7 @@ describe('the time limit: a session that ignores the signal is killed at the lim
     await waitForFile(join(dir, 'ready'), s.run);
     const first = s.fire(1);
     await waitForFile(join(dir, 'messages.jsonl'), s.run);
-    await delay(1200); // the second request must come well inside the first one's window
+    await untilElapsed(first, 1200); // measured from the acknowledged first request: the second must come well inside its window
     const second = s.fire(2);
     const exit = await within(s.run.exited, SETTLE_MS, 'exit');
     assert.equal(exit.code, 2);
@@ -191,10 +197,12 @@ describe('the time limit: a session that ignores the signal is killed at the lim
     const limit = 2500;
     const layout = sourceLayout(t, { session: IGNORING_SESSION });
     const dir = scratchProject(t, minimalProject());
-    const s = supervised(t, layout, dir, ['check'], { limitMs: limit, env: { KUMITO_TEST_SEND: 'throw' } });
+    const sendLog = join(scratchProject(t, {}), 'sends.log');
+    const s = supervised(t, layout, dir, ['check'], { limitMs: limit, env: { KUMITO_TEST_SEND: 'throw', KUMITO_TEST_SEND_LOG: sendLog } });
     await waitForFile(join(dir, 'ready'), s.run);
     const first = s.fire(1);
-    await delay(1000);
+    await waitForFile(sendLog, s.run); // the supervisor acted on the first request (its send threw)
+    await untilElapsed(first, 1000);
     const second = s.fire(2);
     const exit = await within(s.run.exited, SETTLE_MS, 'exit');
     assert.equal(exit.code, 2);
@@ -406,7 +414,13 @@ export async function runSession(command, config, format, context) {
   });
   // The cleanup is still running: it ends only when the test says so.
   await new Promise((resolve) => {
-    const timer = setInterval(() => { if (existsSync(join(root, 'finish-cleanup'))) { clearInterval(timer); resolve(); } }, 10);
+    let ticks = 0;
+    const timer = setInterval(() => {
+      ticks += 1;
+      // Still waiting after many event-loop turns past the fault: the checkpoint the test waits for.
+      if (ticks === 20) writeFileSync(join(root, 'cleanup-waiting'), '');
+      if (existsSync(join(root, 'finish-cleanup'))) { clearInterval(timer); resolve(); }
+    }, 10);
   });
   writeFileSync(join(root, 'stopped'), '');
   return { diagnostics: [], error: false };
@@ -421,7 +435,7 @@ export async function runSession(command, config, format, context) {
         await waitForFile(join(dir, 'ready'), s.run);
         const sent = s.fire();
         await waitForFile(join(dir, 'fault-seen'), s.run);
-        await delay(300); // a helper that does not wait for the session would have left by now
+        await waitForFile(join(dir, 'cleanup-waiting'), s.run); // fails at once if the helper left before the session settled
         let exited = false;
         void s.run.exited.then(() => {
           exited = true;
@@ -517,7 +531,7 @@ describe('supervisor loss (REQ-012)', { timeout: 300_000 }, () => {
     await waitForFile(join(dir, 'ready'), s.run);
     const pid = Number(readFileSync(join(dir, 'pid'), 'utf8'));
     s.run.child.kill('SIGKILL');
-    await waitForFile(join(dir, 'observed'), s.run);
+    await waitForMarker(join(dir, 'observed')); // the helper's own marker: the killed supervisor's exit is no reason to give up
     assert.equal(await waitGone(pid), true, 'the helper ended after the disconnect');
     assert.equal(messagesIn(dir).length, 0, 'no request was sent: the abort came from the disconnect');
   });
