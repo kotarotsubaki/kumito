@@ -41,6 +41,12 @@ export function runSession(command, config) {
   for (let i = 0; i < 20000; i += 1) {
     diagnostics.push({ ruleId: 'css/no-important', severity: 'error', stage: 'source', message: 'x'.repeat(100) + i, locations: [{ file: 'src/f' + String(i).padStart(6, '0') + '.css', start: { line: 1, column: 1 }, end: { line: 1, column: 2 } }], actual: null, expected: null, fix: null });
   }
+  // The marker write-started is written at the stdout write boundary: the helper has begun the report.
+  const original = process.stdout.write;
+  process.stdout.write = function (...args) {
+    writeFileSync(join(config.projectRoot, 'write-started'), '');
+    return original.apply(this, args);
+  };
   writeFileSync(join(config.projectRoot, 'returned'), '');
   return { diagnostics, error: false };
 }
@@ -192,8 +198,7 @@ describe('Ctrl+C while the command runs or its report is blocked (REQ-018)', { t
     const trigger = join(dir, 'trigger');
     const run = spawnCollected(process.execPath, [ENTRY, layout.cliUrl, trigger, '-', 'check', '--format', 'json'], { cwd: dir, env: childEnv({ KUMITO_TEST_LIMIT_MS: '1500' }) }, { hold: ['stdout', 'stderr'] });
     t.after(() => run.child.kill('SIGKILL'));
-    await waitFor(join(dir, 'returned'), run);
-    await delay(300); // let the helper block in its write
+    await waitFor(join(dir, 'write-started'), run);
     const sent = performance.now();
     writeFileSync(trigger, '');
     const exit = await within(run.exited, SETTLE_MS, 'exit');
@@ -329,8 +334,7 @@ h.interrupt();
       const dir = scratchProject(t, minimalProject());
       const run = spawnCollected(process.execPath, [layout.cli, 'check', '--format', 'json'], { cwd: dir, env: childEnv() }, { hold: ['stdout', 'stderr'] });
       t.after(() => run.child.kill('SIGKILL'));
-      await waitFor(join(dir, 'returned'), run);
-      await delay(300);
+      await waitFor(join(dir, 'write-started'), run);
       const sent = performance.now();
       run.child.kill('SIGINT');
       const exit = await within(run.exited, SETTLE_MS, 'exit');
