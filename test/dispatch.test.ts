@@ -62,7 +62,7 @@ const layouts: [string, (t: Context, s?: StandIns) => Layout][] = [
 
 for (const [name, make] of layouts) {
   describe(`handoff in the ${name}`, () => {
-    test('check --format json calls runSession("check", EffectiveConfig, "json") once and reports its result', async (t) => {
+    test('check --format json calls runSession("check", EffectiveConfig, "json", context) once and reports its result', async (t) => {
       const layout = make(t);
       const diagnostics = [
         { ruleId: 'css/no-important', severity: 'error', stage: 'source', message: 'm', locations: [{ file: 'src/a.css', start: { line: 1, column: 1 }, end: { line: 1, column: 4 } }], actual: null, expected: null, fix: null },
@@ -76,7 +76,7 @@ for (const [name, make] of layouts) {
       const calls = layout.calls('session');
       assert.equal(calls.length, 1);
       const call = calls[0];
-      assert.equal(call.argc, 3, 'three arguments');
+      assert.equal(call.argc, 4, 'four arguments: command, config, format, context');
       assert.equal(call.command, 'check');
       assert.equal(call.format, 'json');
       const { projectRoot, ...rest } = call.config;
@@ -131,7 +131,7 @@ for (const [name, make] of layouts) {
       assert.ok(!r.stdout.includes('"extra"'));
     });
 
-    test('build (text by default) calls runSession("build", EffectiveConfig, "text")', async (t) => {
+    test('build (text by default) calls runSession("build", EffectiveConfig, "text", context)', async (t) => {
       const layout = make(t);
       const dir = project(t);
       const r = await runCli(layout.cli, ['build'], { cwd: dir });
@@ -140,7 +140,7 @@ for (const [name, make] of layouts) {
       const [call] = layout.calls('session');
       assert.equal(call.command, 'build');
       assert.equal(call.format, 'text');
-      assert.equal(call.argc, 3);
+      assert.equal(call.argc, 4);
     });
 
     test('--config with an absolute path: projectRoot is exactly its directory', async (t) => {
@@ -160,7 +160,7 @@ for (const [name, make] of layouts) {
       assert.equal(r.stdout, '');
       const calls = layout.calls('dev');
       assert.equal(calls.length, 1);
-      assert.deepEqual({ argc: calls[0].argc, configArg: calls[0].configArg, port: calls[0].port }, { argc: 2, configArg: 'k.jsonc', port: 8080 });
+      assert.deepEqual({ argc: calls[0].argc, configArg: calls[0].configArg, port: calls[0].port }, { argc: 3, configArg: 'k.jsonc', port: 8080 });
       assert.ok(sameDir(calls[0].cwd, dir), 'cwd is the current directory');
       assert.deepEqual(layout.calls('session'), []);
     });
@@ -173,7 +173,7 @@ for (const [name, make] of layouts) {
       const [call] = layout.calls('dev');
       assert.equal(call.configArgUndefined, true);
       assert.equal(call.port, 3000);
-      assert.equal(call.argc, 2);
+      assert.equal(call.argc, 3);
     });
 
     test('dev outcomes map to exit codes; anything else is 2', async (t) => {
@@ -194,17 +194,18 @@ for (const [name, make] of layouts) {
       const report = parseReport(json.stdout);
       assert.equal(report.result, 'error');
       assert.equal(report.diagnostics.length, 1);
-      assert.equal(report.diagnostics[0].ruleId, 'internal/fault');
+      assert.equal(report.diagnostics[0].ruleId, 'kumito/internal');
       assert.equal(report.diagnostics[0].stage, 'runtime');
       assert.deepEqual(report.diagnostics[0].locations, []);
       assert.match(report.diagnostics[0].message, /^internal fault: /);
       const text = await runCli(layout.cli, ['build'], { cwd: dir });
       assert.equal(text.code, 2);
-      assert.match(text.stdout, /^kumito: error internal\/fault internal fault: .*\n1 errors, 0 pending approvals\n$/s);
+      assert.match(text.stdout, /^kumito: error kumito\/internal internal fault: .*\n1 errors, 0 pending approvals\n$/s);
       const dev = await runCli(layout.cli, ['dev'], { cwd: dir });
       assert.equal(dev.code, 2);
       assert.equal(dev.stdout, '');
       assert.equal(linesOf(dev.stderr).length, 1, summarize(dev.stderr));
+      assert.match(dev.stderr, /^kumito: error kumito\/internal \S.*\n$/, 'REQ-007: the SPEC-10 form of a diagnostic without a position');
     });
   });
 }
@@ -224,13 +225,13 @@ describe('malformed entries are internal faults', () => {
     ['module with a syntax error', `export function runSession( {`],
   ];
   for (const [name, session] of sessions) {
-    test(`session: ${name} -> one internal/fault, exit 2`, async (t) => {
+    test(`session: ${name} -> one kumito/internal, exit 2`, async (t) => {
       const layout = sourceLayout(t, { session });
       const r = await runCli(layout.cli, ['check', '--format', 'json'], { cwd: project(t) });
       assert.equal(r.code, 2, r.stdout + r.stderr);
       const report = parseReport(r.stdout);
       assert.equal(report.result, 'error');
-      assert.deepEqual(report.diagnostics.map((d: any) => d.ruleId), ['internal/fault']);
+      assert.deepEqual(report.diagnostics.map((d: any) => d.ruleId), ['kumito/internal']);
     });
   }
 
@@ -248,6 +249,7 @@ describe('malformed entries are internal faults', () => {
       assert.equal(r.code, 2);
       assert.equal(r.stdout, '');
       assert.equal(linesOf(r.stderr).length, 1, summarize(r.stderr));
+      assert.match(r.stderr, /^kumito: error kumito\/internal \S.*\n$/, 'REQ-007: ruleId kumito/internal, no position, one line');
     });
   }
 });
@@ -257,7 +259,7 @@ test('the repository CLI alone (no U5 session yet): check is a fault, exit 2, ne
   assert.equal(r.code, 2, r.stderr);
   const report = parseReport(r.stdout);
   assert.equal(report.result, 'error');
-  assert.deepEqual(report.diagnostics.map((d: any) => d.ruleId), ['internal/fault']);
+  assert.deepEqual(report.diagnostics.map((d: any) => d.ruleId), ['kumito/internal']);
 });
 
 test('the repository CLI alone (no U6 dev yet): dev exits 2 with one stderr line', { skip: existsSync(join(REPO, 'src', 'dev', 'index.ts')) ? 'the U6 dev server exists in this repository' : false }, async (t) => {
@@ -265,4 +267,5 @@ test('the repository CLI alone (no U6 dev yet): dev exits 2 with one stderr line
   assert.equal(r.code, 2);
   assert.equal(r.stdout, '');
   assert.equal(linesOf(r.stderr).length, 1);
+  assert.match(r.stderr, /^kumito: error kumito\/internal \S.*\n$/);
 });

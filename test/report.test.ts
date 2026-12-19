@@ -13,7 +13,8 @@ import {
   compareDiagnostics,
   configInvalid,
   escapeArg,
-  fault,
+  internalError,
+  ioError,
   outcomeOf,
   renderJson,
   renderText,
@@ -389,6 +390,7 @@ describe('outcomeOf, renderJson, renderText (SPEC-5, SPEC-7, SPEC-10)', () => {
     assert.equal(outcomeOf([configInvalid('siteUrl: missing')], false), 'error');
     assert.equal(outcomeOf([diag({ ruleId: 'config/invalid-x' }), diag({ ruleId: 'x/config/invalid' })], false), 'fail', 'only the exact ruleId');
     assert.equal(outcomeOf([diag({ ruleId: 'Config/Invalid' })], false), 'fail', 'ruleIds are case-sensitive');
+    assert.equal(outcomeOf([diag({ ruleId: 'kumito/locked', stage: 'runtime' })], false), 'error', 'a runtime diagnostic is an error even with error false');
   });
 
   test('renderJson: exact text, key order, extra keys dropped, approval only for pending', () => {
@@ -467,7 +469,7 @@ describe('outcomeOf, renderJson, renderText (SPEC-5, SPEC-7, SPEC-10)', () => {
   });
 });
 
-describe('configInvalid, fault, escapeArg', () => {
+describe('configInvalid, runtime faults, escapeArg', () => {
   test('configInvalid fills the config/invalid shape', () => {
     assert.deepEqual(configInvalid('siteUrl: missing'), {
       ruleId: 'config/invalid',
@@ -486,9 +488,9 @@ describe('configInvalid, fault, escapeArg', () => {
     assert.ok(!('approval' in d));
   });
 
-  test('fault has stage runtime, no location, and the internal/fault id', () => {
-    assert.deepEqual(fault('I/O fault: EACCES'), {
-      ruleId: 'internal/fault',
+  test('the runtime-fault constructors carry stage runtime, no location, and their own kumito/* id', () => {
+    assert.deepEqual(ioError('I/O fault: EACCES'), {
+      ruleId: 'kumito/io-error',
       severity: 'error',
       stage: 'runtime',
       message: 'I/O fault: EACCES',
@@ -497,6 +499,25 @@ describe('configInvalid, fault, escapeArg', () => {
       expected: null,
       fix: null,
     });
+    assert.deepEqual(internalError('internal fault: x'), {
+      ruleId: 'kumito/internal',
+      severity: 'error',
+      stage: 'runtime',
+      message: 'internal fault: x',
+      locations: [],
+      actual: null,
+      expected: null,
+      fix: null,
+    });
+  });
+
+  test('a runtime fault is rendered like any diagnostic (text and JSON) and counts as an error', () => {
+    const d = ioError('I/O fault: EACCES');
+    assert.equal(renderText([d]), 'kumito: error kumito/io-error I/O fault: EACCES\n1 errors, 0 pending approvals\n');
+    const report = JSON.parse(renderJson('check', '0.0.0', outcomeOf([d], false), [d]));
+    assert.equal(report.result, 'error');
+    assert.deepEqual(report.summary, { errors: 1, pendingApprovals: 0 });
+    assert.deepEqual(report.diagnostics[0].locations, []);
   });
 
   test('escapeArg: quoted, escaped, bounded, never a control or line terminator', () => {
