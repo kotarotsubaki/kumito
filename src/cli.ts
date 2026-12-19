@@ -299,7 +299,7 @@ export function parseArgs(argv: string[]): ParsedArgs {
  *   back to the default action) are installed before the helper is spawned with
  *   `spawn(execPath ?? process.execPath, ['--input-type=module', '--eval', HELPER, '--',
  *   import.meta.url, ...argv], { stdio: ['inherit', 'inherit', 'inherit', 'ipc'],
- *   windowsHide: true })`. On helper exit: 100/101/102 -> process.exit(0/1/2); any other
+ *   windowsHide: true, detached: <win32 only> })`. On helper exit: 100/101/102 -> process.exit(0/1/2); any other
  *   code or a signal -> process.exit(2) (also when interrupted, so a helper that returns
  *   `pass` after the abort gives 0, REQ-014). Returns `{ interrupt }`, the same function
  *   the signal handlers run.
@@ -346,7 +346,7 @@ export function supervise(
     child = spawn(
       options?.execPath ?? process.execPath,
       ['--input-type=module', '--eval', HELPER, '--', import.meta.url, ...argv],
-      { stdio: ['inherit', 'inherit', 'inherit', 'ipc'], windowsHide: true },
+      { stdio: ['inherit', 'inherit', 'inherit', 'ipc'], windowsHide: true, detached: process.platform === 'win32' },
     );
   } catch {
     process.exit(2);
