@@ -16,22 +16,32 @@
  *   `config file not found: <name>`, `<name>` being `configArg` exactly as typed (not
  *   normalized or resolved), or `kumito.config.jsonc` when absent. Never a fault.
  * - L-3 (unreadable): any other read error code (EACCES, EPERM, EIO, EMFILE, ...) gives
- *   `fault('I/O fault: cannot read the config file <basename>: <code>')`, naming the
- *   existing file relative to its project root rather than using the typed path.
+ *   `ioError('I/O fault: cannot read the config file <basename>: <code>')`
+ *   (`kumito/io-error`), naming the existing file relative to its project root rather
+ *   than using the typed path. The `statSync` taken immediately before the read is
+ *   classified exactly like the read (same catch, same code set).
  * - L-4 (content): invalid UTF-8 -> one `config/invalid` ("not valid UTF-8"); a leading
  *   BOM is dropped and accepted (OQ-6); a JSONC defect -> one `config/invalid` whose
  *   message adds `line L, column C` (positionsOf), still with `locations: []` (SPEC-7).
  * - L-5 (validation): otherwise the result of validateConfig; a file-system error it
  *   throws (only genuine I/O failures; unresolvable targets such as ELOOP are already
- *   `config/invalid` per validate.ts V-5) becomes a fault (I/O fault).
+ *   `config/invalid` per validate.ts V-5) becomes `ioError` (I/O fault); any other
+ *   exception (a TypeError, a bug) becomes `internalError` (`kumito/internal`); see
+ *   `validationFault`.
+ * - L-7 (handoff): on success the result carries `configFile = { name, size, mtimeMs }`:
+ *   `name` is the config file path relative to `config.projectRoot` with '/' separators
+ *   (the project root is the file's own directory, so it is the file's basename);
+ *   `size` and `mtimeMs` come from the one `statSync` taken immediately before the single
+ *   read. The bytes are not handed over; the session must not open the file again (H-1).
  * - L-6 (failure guarantee): never throws for file-system or content problems; never
  *   writes output; never serializes the parsed value; reads the file at most once.
  */
 
-import { readFileSync } from 'node:fs';
-import { basename, dirname, resolve } from 'node:path';
+import { readFileSync, statSync } from 'node:fs';
+import { basename, dirname, relative, resolve, sep } from 'node:path';
 import type { Diagnostic, EffectiveConfig } from '../types.ts';
-import { configInvalid, fault } from './diagnostics.ts';
+import { configInvalid, escapeArg, internalError, ioError } from './diagnostics.ts';
+import type { ConfigFile } from './handoff.ts';
 import { parseJsonc } from './jsonc.ts';
 import { positionsOf } from './position.ts';
 import { validateConfig } from './validate.ts';
@@ -47,32 +57,71 @@ export const MISSING_CONFIG_ERROR_CODES: ReadonlySet<string> = new Set<string>([
 ]);
 
 /*
+ * Why: "validation threw" can be a real filesystem failure (the environment's fault) or a
+ * bug in this tool; SPEC-31 gives them different IDs and the ID must not depend on
+ * message text (REQ-002, REQ-003).
+ * Contract: Pre: `error` is whatever `validateConfig` threw; `basename` is the config
+ *   file's basename. Post: an `Error` whose `code` is a string matching /^E[A-Z0-9]+$/
+ *   (errno style: EACCES, EIO, EMFILE; Node `ERR_*` codes do not match) gives
+ *   `ioError('I/O fault: cannot validate the config file <basename>: <code>')`; anything
+ *   else (a TypeError, a non-Error, an `ERR_*` code) gives
+ *   `internalError('internal fault: cannot validate the config file <basename>: <reason>')`.
+ *   Pure; never throws.
+ */
+export function validationFault(error: unknown, basename: string): Diagnostic {
+  const code = error instanceof Error ? (error as NodeJS.ErrnoException).code : undefined;
+  if (typeof code === 'string' && /^E[A-Z0-9]+$/.test(code)) {
+    return ioError(`I/O fault: cannot validate the config file ${basename}: ${code}`);
+  }
+  const reason = error instanceof Error ? error.message : String(error);
+  return internalError(`internal fault: cannot validate the config file ${basename}: ${escapeArg(reason, 128)}`);
+}
+
+/*
  * Pre: `cwd` is an absolute directory path; `configArg` is the raw `--config` value
  *   (non-empty, as parseArgs guarantees) or undefined.
  * Post: exactly one of
- *   - { kind: 'ok', config }: a valid EffectiveConfig (validate.ts),
+ *   - { kind: 'ok', config, configFile }: a valid EffectiveConfig (validate.ts) and the
+ *     L-7 `configFile` of the same successful call,
  *   - { kind: 'invalid', diagnostics }: one or more `config/invalid` (L-2, L-4, L-5),
- *   - { kind: 'fault', diagnostic }: one `internal/fault` (L-3, L-5).
+ *   - { kind: 'fault', diagnostic }: one runtime diagnostic, `kumito/io-error` or
+ *     `kumito/internal` (L-3, L-5).
+ * Invariant: `EffectiveConfig` keeps exactly its existing keys (src/types.ts unchanged).
  * Failure: L-6.
  */
 export function loadConfig(
   configArg: string | undefined,
   cwd: string,
 ):
-  | { kind: 'ok'; config: EffectiveConfig }
+  | { kind: 'ok'; config: EffectiveConfig; configFile: ConfigFile }
+  | { kind: 'invalid'; diagnostics: Diagnostic[] }
+  | { kind: 'fault'; diagnostic: Diagnostic };
+export function loadConfig(
+  configArg: string | undefined,
+  cwd: string,
+):
+  | { kind: 'ok'; config: EffectiveConfig; configFile: ConfigFile }
   | { kind: 'invalid'; diagnostics: Diagnostic[] }
   | { kind: 'fault'; diagnostic: Diagnostic } {
   const name = configArg ?? 'kumito.config.jsonc';
   const absolute = resolve(cwd, name);
+  const projectRoot = dirname(absolute);
   let bytes: Buffer;
+  let configFile: ConfigFile;
   try {
+    const stat = statSync(absolute);
     bytes = readFileSync(absolute);
+    configFile = {
+      name: relative(projectRoot, absolute).split(sep).join('/'),
+      size: stat.size,
+      mtimeMs: stat.mtimeMs,
+    };
   } catch (error) {
     const code = (error as NodeJS.ErrnoException | null)?.code ?? 'UNKNOWN';
     if (MISSING_CONFIG_ERROR_CODES.has(code)) {
       return { kind: 'invalid', diagnostics: [configInvalid(`config file not found: ${name}`)] };
     }
-    return { kind: 'fault', diagnostic: fault(`I/O fault: cannot read the config file ${basename(absolute)}: ${code}`) };
+    return { kind: 'fault', diagnostic: ioError(`I/O fault: cannot read the config file ${basename(absolute)}: ${code}`) };
   }
 
   let text: string;
@@ -90,11 +139,10 @@ export function loadConfig(
     };
   }
   try {
-    const validated = validateConfig(parsed.value, dirname(absolute));
-    if (validated.ok) return { kind: 'ok', config: validated.config };
+    const validated = validateConfig(parsed.value, projectRoot);
+    if (validated.ok) return { kind: 'ok', config: validated.config, configFile };
     return { kind: 'invalid', diagnostics: validated.diagnostics };
   } catch (error) {
-    const code = (error as NodeJS.ErrnoException | null)?.code ?? 'UNKNOWN';
-    return { kind: 'fault', diagnostic: fault(`I/O fault: cannot validate the config file ${basename(absolute)}: ${code}`) };
+    return { kind: 'fault', diagnostic: validationFault(error, basename(absolute)) };
   }
 }

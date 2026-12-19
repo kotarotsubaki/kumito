@@ -7,6 +7,11 @@
  * deferred plan-review findings S2-1 (late stderr writes) and S1-5 (an unused closed
  * stderr is not a fault).
  *
+ * Issue #28: the supervisor now asks the helper to stop over IPC and kills it only at its
+ * time limit, which these tests shorten to 1500 ms through KUMITO_TEST_LIMIT_MS (read by
+ * test/helpers/supervise-entry.ts only); the cooperative path has its own tests in
+ * test/interruption.test.ts.
+ *
  * (a) to (c) drive the interrupt handler through test/helpers/supervise-entry.ts on every
  * platform; (d) sends a real SIGINT on POSIX. Every child is spawned with
  * spawnCollected, and every bound is measured from the trigger (or signal) to the time
@@ -36,6 +41,12 @@ export function runSession(command, config) {
   for (let i = 0; i < 20000; i += 1) {
     diagnostics.push({ ruleId: 'css/no-important', severity: 'error', stage: 'source', message: 'x'.repeat(100) + i, locations: [{ file: 'src/f' + String(i).padStart(6, '0') + '.css', start: { line: 1, column: 1 }, end: { line: 1, column: 2 } }], actual: null, expected: null, fix: null });
   }
+  // The marker write-started is written at the stdout write boundary: the helper has begun the report.
+  const original = process.stdout.write;
+  process.stdout.write = function (...args) {
+    writeFileSync(join(config.projectRoot, 'write-started'), '');
+    return original.apply(this, args);
+  };
   writeFileSync(join(config.projectRoot, 'returned'), '');
   return { diagnostics, error: false };
 }
@@ -95,7 +106,7 @@ function assertCompleteFaultReport(stdout: string, code: number | null): any {
   check(EXIT_OF[report.result] === code, () => `result ${report.result} with exit ${code}`);
   if (code === 2) {
     check(
-      Array.isArray(report.diagnostics) && report.diagnostics.some((d: any) => d.ruleId === 'internal/fault' && /^I\/O fault: /.test(d.message)),
+      Array.isArray(report.diagnostics) && report.diagnostics.some((d: any) => d.ruleId === 'kumito/io-error' && /^I\/O fault: /.test(d.message)),
       () => `an error report names the I/O fault: ${summarize(report.diagnostics)}`,
     );
   }
@@ -105,7 +116,7 @@ function assertCompleteFaultReport(stdout: string, code: number | null): any {
 describe('the stderr-fault report oracle rejects what SPEC-7 forbids (TR-1)', () => {
   const report = (result: string, diagnostics: unknown[]) =>
     JSON.stringify({ schemaVersion: 1, tool: 'kumito', version: '0.0.0', command: 'check', result, summary: { errors: diagnostics.length, pendingApprovals: 0 }, diagnostics }, null, 2) + '\n';
-  const ioFault = { ruleId: 'internal/fault', severity: 'error', stage: 'runtime', message: 'I/O fault: EPIPE', locations: [], actual: null, expected: null, fix: null };
+  const ioFault = { ruleId: 'kumito/io-error', severity: 'error', stage: 'runtime', message: 'I/O fault: EPIPE', locations: [], actual: null, expected: null, fix: null };
   const otherFault = { ...ioFault, message: 'internal fault: boom' };
 
   test('empty stdout with exit 2 is rejected', () => {
@@ -185,10 +196,9 @@ describe('Ctrl+C while the command runs or its report is blocked (REQ-018)', { t
     const layout = sourceLayout(t, { session: BIG_SESSION });
     const dir = scratchProject(t, minimalProject());
     const trigger = join(dir, 'trigger');
-    const run = spawnCollected(process.execPath, [ENTRY, layout.cliUrl, trigger, '-', 'check', '--format', 'json'], { cwd: dir, env: childEnv() }, { hold: ['stdout', 'stderr'] });
+    const run = spawnCollected(process.execPath, [ENTRY, layout.cliUrl, trigger, '-', 'check', '--format', 'json'], { cwd: dir, env: childEnv({ KUMITO_TEST_LIMIT_MS: '1500' }) }, { hold: ['stdout', 'stderr'] });
     t.after(() => run.child.kill('SIGKILL'));
-    await waitFor(join(dir, 'returned'), run);
-    await delay(300); // let the helper block in its write
+    await waitFor(join(dir, 'write-started'), run);
     const sent = performance.now();
     writeFileSync(trigger, '');
     const exit = await within(run.exited, SETTLE_MS, 'exit');
@@ -212,7 +222,7 @@ describe('Ctrl+C while the command runs or its report is blocked (REQ-018)', { t
     const layout = sourceLayout(t, { session: HANGING_SESSION });
     const dir = scratchProject(t, minimalProject());
     const trigger = join(dir, 'trigger');
-    const run = spawnCollected(process.execPath, [ENTRY, layout.cliUrl, trigger, '-', 'check', '--format', 'json'], { cwd: dir, env: childEnv() }, { hold: ['stdout', 'stderr'] });
+    const run = spawnCollected(process.execPath, [ENTRY, layout.cliUrl, trigger, '-', 'check', '--format', 'json'], { cwd: dir, env: childEnv({ KUMITO_TEST_LIMIT_MS: '1500' }) }, { hold: ['stdout', 'stderr'] });
     t.after(() => run.child.kill('SIGKILL'));
     await waitFor(join(dir, 'returned'), run);
     const sent = performance.now();
@@ -237,7 +247,7 @@ export function runDev() {
     const layout = sourceLayout(t, { dev });
     const dir = scratchProject(t, minimalProject());
     const trigger = join(dir, 'trigger');
-    const run = spawnCollected(process.execPath, [ENTRY, layout.cliUrl, trigger, '-', 'dev'], { cwd: dir, env: childEnv() }, { hold: ['stdout', 'stderr'] });
+    const run = spawnCollected(process.execPath, [ENTRY, layout.cliUrl, trigger, '-', 'dev'], { cwd: dir, env: childEnv({ KUMITO_TEST_LIMIT_MS: '1500' }) }, { hold: ['stdout', 'stderr'] });
     t.after(() => run.child.kill('SIGKILL'));
     await waitFor(join(dir, 'returned'), run);
     const sent = performance.now();
@@ -324,8 +334,7 @@ h.interrupt();
       const dir = scratchProject(t, minimalProject());
       const run = spawnCollected(process.execPath, [layout.cli, 'check', '--format', 'json'], { cwd: dir, env: childEnv() }, { hold: ['stdout', 'stderr'] });
       t.after(() => run.child.kill('SIGKILL'));
-      await waitFor(join(dir, 'returned'), run);
-      await delay(300);
+      await waitFor(join(dir, 'write-started'), run);
       const sent = performance.now();
       run.child.kill('SIGINT');
       const exit = await within(run.exited, SETTLE_MS, 'exit');
@@ -372,14 +381,14 @@ describe('I/O and internal faults (REQ-019)', { timeout: 300_000 }, () => {
     assert.equal(r.code, 2);
   });
 
-  test('(f) a session that throws -> one internal/fault, exit 2, valid JSON', async (t) => {
+  test('(f) a session that throws -> one kumito/internal, exit 2, valid JSON', async (t) => {
     const layout = sourceLayout(t, { session: `export function runSession() { throw new Error('boom\\n    at secret (x.js:1:1)'); }` });
     const r = await runCli(layout.cli, ['check', '--format', 'json'], { cwd: scratchProject(t, minimalProject()) });
     assert.equal(r.code, 2);
     const report = parseReport(r.stdout);
     assert.equal(report.result, 'error');
     assert.equal(report.diagnostics.length, 1);
-    assert.equal(report.diagnostics[0].ruleId, 'internal/fault');
+    assert.equal(report.diagnostics[0].ruleId, 'kumito/internal');
     assert.equal(report.diagnostics[0].stage, 'runtime');
     assert.deepEqual(report.diagnostics[0].locations, []);
     assert.match(report.diagnostics[0].message, /^internal fault: /);
@@ -400,7 +409,7 @@ describe('I/O and internal faults (REQ-019)', { timeout: 300_000 }, () => {
       assert.equal(r.timedOut, false);
       const report = parseReport(r.stdout);
       assert.equal(report.result, 'error');
-      check(report.diagnostics.some((d: any) => d.ruleId === 'internal/fault'), () => session);
+      check(report.diagnostics.some((d: any) => d.ruleId === 'kumito/internal'), () => session);
     }
   });
 
@@ -409,7 +418,7 @@ describe('I/O and internal faults (REQ-019)', { timeout: 300_000 }, () => {
     for (const args of [['build'], ['check', '--format', 'text']]) {
       const r = await runCli(layout.cli, args, { cwd: scratchProject(t, minimalProject()) });
       assert.equal(r.code, 2);
-      assert.match(r.stdout, /^kumito: error internal\/fault internal fault: /m);
+      assert.match(r.stdout, /^kumito: error kumito\/internal internal fault: /m);
       assert.match(r.stdout, /\n1 errors, 0 pending approvals\n$/);
       assert.throws(() => JSON.parse(r.stdout));
     }
@@ -450,7 +459,7 @@ export async function runSession() {
     assert.equal(r.code, 2);
     const report = parseReport(r.stdout);
     assert.equal(report.result, 'error');
-    assert.deepEqual(report.diagnostics.map((d: any) => d.ruleId), ['internal/fault']);
+    assert.deepEqual(report.diagnostics.map((d: any) => d.ruleId), ['kumito/io-error']);
     assert.match(report.diagnostics[0].message, /^I\/O fault: /);
   });
 

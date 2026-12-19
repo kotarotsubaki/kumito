@@ -60,6 +60,19 @@ const REDIRECT_VALUE = new RegExp(`^/(?:${NAME}/)*$`);
 const MISSING_TARGET_CODES = new Set(['ENOENT', 'ENOTDIR', 'ELOOP', 'ENAMETOOLONG']);
 
 /*
+ * Why: the validation (overlap with srcDir and the project root) and the session (#11,
+ * which creates and cleans the directory) must agree on the same absolute path, so both
+ * use this one function instead of joining the segments twice (REQ-022).
+ * Contract: Pre: `projectRoot` is absolute; `outDir` is a config path already accepted by
+ *   the outDir rule (`..` only as a leading run, no '\\', no empty or '.' segment).
+ * Post: `path.join(projectRoot, ...outDir.split('/'))`, lexical only: no file-system
+ *   access, no realpath. Pure; never throws for such input.
+ */
+export function resolveOutDir(projectRoot: string, outDir: string): string {
+  return join(projectRoot, ...outDir.split('/'));
+}
+
+/*
  * Post (REQ-008): true iff `s` is non-empty, has no '\', and splitting on '/' yields no
  * empty, '.' or '..' segment. So leading './', leading '/', trailing '/' and '//' are
  * false. Pure.
@@ -136,7 +149,8 @@ export function isInside(a: string, b: string, sep = process.platform === 'win32
  *   - siteUrl: URL.canParse, protocol http: or https:, and new URL(v).origin === v.
  *   - basePath: '' or '/seg' repeated, seg = ^[a-z0-9]+(-[a-z0-9]+)*$, no trailing '/'.
  *   - srcDir: config path naming an existing directory under the project root.
- *   - outDir (OQ-2): config-path segments with '..' allowed only as a leading run.
+ *   - outDir: config-path segments; `..` segments are allowed only as a leading run
+ *     (settled rule, formerly OQ-2).
  *     Resolved lexically against the project root, invalid when equal to or inside
  *     srcDir, an ancestor of srcDir, equal to the project root or an ancestor of it
  *     ('..' past the file-system root resolves to the root, hence an ancestor). The
@@ -244,7 +258,7 @@ export function validateConfig(
   }
   if (!outDirValid) bad('outDir', 'invalid output path', outDir, 'a relative path with .. only as a leading run');
   if (outDirValid && typeof outDir === 'string') {
-    const outAbsolute = join(projectRoot, ...outSegments);
+    const outAbsolute = resolveOutDir(projectRoot, outDir);
     const overlapsRoot = outAbsolute === projectRoot || isInside(projectRoot, outAbsolute);
     const overlapsSource = srcDirValid &&
       (outAbsolute === srcAbsolute || isInside(outAbsolute, srcAbsolute) || isInside(srcAbsolute, outAbsolute));

@@ -56,7 +56,7 @@ function expectOk(result: ReturnType<typeof loadConfig>, context: string): Effec
 
 function expectFault(result: ReturnType<typeof loadConfig>, context: string): Diagnostic {
   const d = expectKind(result, 'fault', context).diagnostic;
-  check(d.ruleId === 'internal/fault', () => `${context}: ${summarize(d)}`);
+  check(d.ruleId === 'kumito/io-error', () => `${context}: ${summarize(d)}`);
   check(d.severity === 'error' && d.stage === 'runtime', () => `${context}: ${summarize(d)}`);
   check(Array.isArray(d.locations) && d.locations.length === 0, () => `${context}: ${summarize(d)}`);
   check(/^I\/O fault: /.test(d.message), () => `${context}: ${summarize(d.message)}`);
@@ -313,7 +313,7 @@ describe('missing and unreadable config files (SPEC-3, SPEC-4, REQ-005, REQ-019,
     assert.deepEqual([...MISSING_CONFIG_ERROR_CODES].sort(), ['EISDIR', 'ELOOP', 'ENAMETOOLONG', 'ENOENT', 'ENOTDIR', 'ERR_INVALID_ARG_VALUE']);
   });
 
-  test('read errors are classified by code: the missing set -> config/invalid, any other -> internal/fault', (t) => {
+  test('read errors are classified by code: the missing set -> config/invalid, any other -> kumito/io-error', (t) => {
     const dir = scratchProject(t, minimalProject());
     const target = join(dir, 'kumito.config.jsonc');
     const original = fs.readFileSync;
@@ -345,7 +345,7 @@ describe('missing and unreadable config files (SPEC-3, SPEC-4, REQ-005, REQ-019,
   });
 
   test(
-    'an existing unreadable config is an I/O fault (internal/fault, stage runtime, exit 2)',
+    'an existing unreadable config is an I/O fault (kumito/io-error, stage runtime, exit 2)',
     { skip: process.platform === 'win32' || process.getuid?.() === 0 ? 'chmod cannot deny reading on win32 or to root' : false },
     async (t) => {
       const dir = scratchProject(t, minimalProject());
@@ -360,7 +360,7 @@ describe('missing and unreadable config files (SPEC-3, SPEC-4, REQ-005, REQ-019,
         assert.equal(r.code, 2);
         const report = parseReport(r.stdout);
         assert.equal(report.result, 'error');
-        assert.deepEqual(report.diagnostics.map((d: Diagnostic) => d.ruleId), ['internal/fault']);
+        assert.deepEqual(report.diagnostics.map((d: Diagnostic) => d.ruleId), ['kumito/io-error']);
         assert.equal(report.diagnostics[0].stage, 'runtime');
         assert.doesNotMatch(r.stdout, /\n\s+at /, 'no stack trace on stdout');
         assert.deepEqual(layout.calls('session'), []);
@@ -403,7 +403,7 @@ describe('missing and unreadable config files (SPEC-3, SPEC-4, REQ-005, REQ-019,
             if (format === 'json') {
               const report = parseReport(r.stdout);
               assert.equal(report.result, 'error');
-              assert.deepEqual(report.diagnostics.map((d: Diagnostic) => d.ruleId), ['internal/fault']);
+              assert.deepEqual(report.diagnostics.map((d: Diagnostic) => d.ruleId), ['kumito/io-error']);
               assertRootRelative(report.diagnostics[0].message, `CLI json ${typed}`);
             } else {
               assertRootRelative(r.stdout, `CLI text ${typed}`);

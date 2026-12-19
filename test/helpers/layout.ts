@@ -17,11 +17,12 @@
 
 import { spawnSync } from 'node:child_process';
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { performance } from 'node:perf_hooks';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import type { TestContext } from 'node:test';
-import { spawnCollected, type Control } from './process.ts';
+import { delay, spawnCollected, type Collected, type Control } from './process.ts';
 
 export const REPO = join(import.meta.dirname, '..', '..');
 export const FIXTURES = join(REPO, 'test', 'fixtures');
@@ -106,8 +107,18 @@ export const RECORDING_SESSION = `
 import { appendFileSync, existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 export async function runSession(...args) {
-  const [command, config, format] = args;
-  appendFileSync(new URL('./calls.jsonl', import.meta.url), JSON.stringify({ argc: args.length, command, config, format }) + '\\n');
+  const [command, config, format, context] = args;
+  appendFileSync(new URL('./calls.jsonl', import.meta.url), JSON.stringify({
+    argc: args.length,
+    command,
+    config,
+    format,
+    contextKeys: context === null || typeof context !== 'object' ? null : Object.keys(context).sort(),
+    configFile: context?.configFile,
+    configFileKeys: context?.configFile === undefined ? null : Object.keys(context.configFile),
+    signalIsAbortSignal: context?.signal instanceof AbortSignal,
+    signalAborted: context?.signal?.aborted,
+  }) + '\\n');
   const file = join(config.projectRoot, 'stand-in.json');
   return existsSync(file) ? JSON.parse(readFileSync(file, 'utf8')) : { diagnostics: [], error: false };
 }
@@ -117,10 +128,153 @@ export async function runSession(...args) {
 export const RECORDING_DEV = `
 import { appendFileSync } from 'node:fs';
 export async function runDev(...args) {
-  appendFileSync(new URL('./calls.jsonl', import.meta.url), JSON.stringify({ argc: args.length, configArg: args[0] === undefined ? null : args[0], configArgUndefined: args[0] === undefined, port: args[1], cwd: process.cwd() }) + '\\n');
+  const context = args[2];
+  appendFileSync(new URL('./calls.jsonl', import.meta.url), JSON.stringify({
+    argc: args.length,
+    configArg: args[0] === undefined ? null : args[0],
+    configArgUndefined: args[0] === undefined,
+    port: args[1],
+    cwd: process.cwd(),
+    contextKeys: context === null || typeof context !== 'object' ? null : Object.keys(context).sort(),
+    signalIsAbortSignal: context?.signal instanceof AbortSignal,
+    signalAborted: context?.signal?.aborted,
+  }) + '\\n');
   return process.env.KUMITO_TEST_DEV_OUTCOME ?? 'pass';
 }
 `;
+
+/*
+ * Interruption stand-ins. Each writes its markers into `config.projectRoot` (the scratch
+ * project directory, also the process's working directory): `pid` (the helper's pid),
+ * `ready` (written last, once the session is in the state the test waits for),
+ * `observed` (the AbortSignal fired) and `stopped` (right before returning). Every
+ * `message` event the helper receives over IPC is appended to `messages.jsonl`, so a
+ * test can count the shutdown requests that reached it.
+ */
+const COUNT_MESSAGES = `
+  process.on('message', (message) => appendFileSync(join(root, 'messages.jsonl'), JSON.stringify(message) + '\\n'));
+`;
+
+/** Observes `signal`, writes `observed` and `stopped`, and returns a passing result. */
+export const COOPERATIVE_SESSION = `
+import { appendFileSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+export async function runSession(command, config, format, context) {
+  const root = config.projectRoot;${COUNT_MESSAGES}
+  writeFileSync(join(root, 'pid'), String(process.pid));
+  writeFileSync(join(root, 'ready'), '');
+  if (!context.signal.aborted) await new Promise((resolve) => context.signal.addEventListener('abort', resolve, { once: true }));
+  writeFileSync(join(root, 'observed'), '');
+  writeFileSync(join(root, 'stopped'), '');
+  return { diagnostics: [], error: false };
+}
+`;
+
+/** Ignores `signal`: a pending promise that keeps the process alive. */
+export const IGNORING_SESSION = `
+import { appendFileSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+export function runSession(command, config) {
+  const root = config.projectRoot;${COUNT_MESSAGES}
+  setInterval(() => {}, 1000);
+  writeFileSync(join(root, 'pid'), String(process.pid));
+  writeFileSync(join(root, 'ready'), '');
+  return new Promise(() => {});
+}
+`;
+
+/** Ignores `signal` and blocks the event loop for good, after `ready`. */
+export const BLOCKING_SESSION = `
+import { writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+export function runSession(command, config) {
+  writeFileSync(join(config.projectRoot, 'pid'), String(process.pid));
+  writeFileSync(join(config.projectRoot, 'ready'), '');
+  for (;;) {}
+}
+`;
+
+/** The dev counterpart of COOPERATIVE_SESSION: returns 'pass' once `signal` fires. Markers go to the cwd. */
+export const COOPERATIVE_DEV = `
+import { writeFileSync } from 'node:fs';
+export async function runDev(configArg, port, context) {
+  writeFileSync('pid', String(process.pid));
+  writeFileSync('ready', '');
+  if (!context.signal.aborted) await new Promise((resolve) => context.signal.addEventListener('abort', resolve, { once: true }));
+  writeFileSync('observed', '');
+  return 'pass';
+}
+`;
+
+/** A dev entry that never returns and ignores `signal`. */
+export const IGNORING_DEV = `
+import { writeFileSync } from 'node:fs';
+export function runDev() {
+  setInterval(() => {}, 1000);
+  writeFileSync('pid', String(process.pid));
+  writeFileSync('ready', '');
+  return new Promise(() => {});
+}
+`;
+
+/** Waits for `path` to exist; fails at once if the process exits first (checked after one more look). */
+export async function waitForFile(path: string, run: Collected, ms = 60_000): Promise<void> {
+  let exited = false;
+  void run.exited.then(
+    () => {
+      exited = true;
+    },
+    () => {
+      exited = true;
+    },
+  );
+  const until = performance.now() + ms;
+  while (!existsSync(path)) {
+    if (exited && !existsSync(path)) {
+      throw new Error(`the process exited before ${path} appeared; stderr: ${JSON.stringify(run.text('stderr').slice(0, 500))}`);
+    }
+    if (performance.now() > until) throw new Error(`timed out waiting for ${path}`);
+    await delay(10);
+  }
+}
+
+/** Waits (bounded) for `path` to exist without watching any process: for a marker whose writer may outlive the one that was killed. */
+export async function waitForMarker(path: string, ms = 60_000): Promise<void> {
+  const until = performance.now() + ms;
+  while (!existsSync(path)) {
+    if (performance.now() > until) throw new Error(`timed out waiting for ${path}`);
+    await delay(10);
+  }
+}
+
+/** Waits until process `pid` no longer exists (bounded); returns whether it is gone. */
+export async function waitGone(pid: number, ms = 10_000): Promise<boolean> {
+  const until = performance.now() + ms;
+  for (;;) {
+    try {
+      process.kill(pid, 0);
+      // A killed process that nobody reaped (an orphan in a container without an init) is a zombie: gone for our purpose.
+      if (process.platform === 'linux') {
+        try {
+          if (/^\d+ \(.*\) Z /.test(readFileSync(`/proc/${pid}/stat`, 'utf8'))) return true;
+        } catch {
+          return true;
+        }
+      }
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ESRCH') return true;
+    }
+    if (performance.now() > until) return false;
+    await delay(20);
+  }
+}
+
+/** The shutdown requests (IPC messages) the helper received, from `messages.jsonl` beside the stand-in. */
+export function messagesIn(dir: string): unknown[] {
+  const file = join(dir, 'messages.jsonl');
+  if (!existsSync(file)) return [];
+  return readFileSync(file, 'utf8').split('\n').filter((line) => line !== '').map((line) => JSON.parse(line));
+}
 
 /** Stand-in sources; `false` leaves the entry absent, undefined uses the recording one. */
 export type StandIns = { session?: string | false; dev?: string | false };

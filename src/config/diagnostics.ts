@@ -10,8 +10,8 @@
  *
  * Contract (shared by all functions below):
  * - D-1 (purity): inputs are never mutated; no I/O; same input -> same output bytes.
- * - D-2 (fault id): faults use ruleId `internal/fault`, stage `runtime`, no locations.
- *   It is a diagnostic id, not a catalog rule (OQ-1; reported on #3 as a gap).
+ * - D-2 (fault id): runtime faults use the SPEC-31 `kumito/*` IDs, stage `runtime`,
+ *   no locations. They are diagnostic IDs, not catalog rules.
  */
 
 import type { Diagnostic } from '../types.ts';
@@ -131,12 +131,17 @@ export function sortDiagnostics(list: Diagnostic[]): Diagnostic[] {
 }
 
 /*
- * Post (SPEC-5/6, REQ-013): 'error' when `error` or a config/fault diagnostic is
- * present; else 'fail' when any diagnostic exists (severity `error` or
- * `pending-approval`); else 'pass'. The CLI maps pass/fail/error one-to-one to exit 0/1/2.
+ * Why: every runtime fault (SPEC-31 `kumito/*` IDs) must end the command with exit 2
+ * even when a session forgets to set `SessionResult.error`; deriving that from the
+ * diagnostic's stage keeps the rule in one place.
+ * Post (SPEC-5/6, SPEC-31, REQ-005): 'error' when `error` is true, or any diagnostic has
+ * ruleId `config/invalid`, or any diagnostic has stage `runtime`; else 'fail' when any
+ * diagnostic exists (severity `error` or `pending-approval`); else 'pass'. So a runtime
+ * diagnostic gives 'error' (exit 2) even with `error: false`. The CLI maps
+ * pass/fail/error one-to-one to exit 0/1/2. Pure; never throws.
  */
 export function outcomeOf(diagnostics: Diagnostic[], error: boolean): 'pass' | 'fail' | 'error' {
-  if (error || diagnostics.some((d) => d.ruleId === 'config/invalid' || d.ruleId === 'internal/fault')) return 'error';
+  if (error || diagnostics.some((d) => d.ruleId === 'config/invalid' || d.stage === 'runtime')) return 'error';
   return diagnostics.length === 0 ? 'pass' : 'fail';
 }
 
@@ -206,9 +211,11 @@ export function renderJson(
  *   fix are written as `\r`, `\n`, `\u2028`, `\u2029`, so a value never adds or splits a
  *   line.
  */
+function escape(value: string): string {
+  return value.replaceAll('\r', '\\r').replaceAll('\n', '\\n').replaceAll('\u2028', '\\u2028').replaceAll('\u2029', '\\u2029');
+}
+
 export function renderText(sortedDiagnostics: Diagnostic[]): string {
-  const escape = (value: string): string =>
-    value.replaceAll('\r', '\\r').replaceAll('\n', '\\n').replaceAll('\u2028', '\\u2028').replaceAll('\u2029', '\\u2029');
   const lines: string[] = [];
   let errors = 0;
   let pending = 0;
@@ -278,14 +285,9 @@ export function configInvalid(
   };
 }
 
-/*
- * Post (REQ-019, D-2): { ruleId: 'internal/fault', severity: 'error', stage: 'runtime',
- *   message, locations: [], actual: null, expected: null, fix: null }.
- *   Callers start `message` with 'I/O fault: ' or 'internal fault: '.
- */
-export function fault(message: string): Diagnostic {
+function runtimeFault(ruleId: string, message: string): Diagnostic {
   return {
-    ruleId: 'internal/fault',
+    ruleId,
     severity: 'error',
     stage: 'runtime',
     message,
@@ -294,4 +296,52 @@ export function fault(message: string): Diagnostic {
     expected: null,
     fix: null,
   };
+}
+
+/*
+ * Why: SPEC-31 gives runtime faults distinct IDs so an AI reading the output can tell "the
+ * environment failed" from "the tool is wrong" from "the user stopped it". The caller
+ * knows the cause at the place of failure, so the ID is chosen by picking the
+ * constructor; it is never derived from message text (REQ-001 to REQ-004). These three
+ * constructors select the ID at the point where the cause is known.
+ *
+ * Contract (shared by ioError, internalError and interrupted):
+ * - Pre: `message` is one line of text (callers start it with 'I/O fault: ' or
+ *   'internal fault: ' where the old text fits; existing message texts are kept).
+ * - Post: { ruleId, severity: 'error', stage: 'runtime', message, locations: [],
+ *   actual: null, expected: null, fix: null } with ruleId `kumito/io-error`,
+ *   `kumito/internal` and `kumito/interrupted` respectively. A new object per call.
+ * - Failure: none; pure, never throws.
+ * - ioError: the configuration file cannot be read (other than "not found"), a
+ *   filesystem failure during configuration validation, a failed write to stderr or
+ *   stdout. internalError: a missing session/dev entry, a failed import, an export that
+ *   is not a function, a malformed returned value, any unexpected exception or
+ *   rejection (also a non-filesystem exception during validation). interrupted: Ctrl+C
+ *   or SIGTERM ended the command before the report started (cli.ts C-2 exception).
+ */
+export function ioError(message: string): Diagnostic {
+  return runtimeFault('kumito/io-error', message);
+}
+
+export function internalError(message: string): Diagnostic {
+  return runtimeFault('kumito/internal', message);
+}
+
+export function interrupted(message: string): Diagnostic {
+  return runtimeFault('kumito/interrupted', message);
+}
+
+/*
+ * Why: a stderr line for a fault that has no report (dev, an interruption, a failed
+ * report) must have the same shape as one line of `renderText`, without inventing a
+ * second format (SPEC-10); the `N errors, M pending approvals` summary belongs to a
+ * report, not to a single line.
+ * How: shares the module-level escape of `renderText`, so `renderText` stays byte-identical.
+ * Contract: Post: `kumito: <severity> <ruleId> <escaped message>\n`, the SPEC-10 form of
+ * a diagnostic without a position, exactly one line, no summary line; CR, LF, U+2028 and
+ * U+2029 in `message` are escaped, never raw. Pure; never throws for a well-formed
+ * Diagnostic.
+ */
+export function renderLine(d: Diagnostic): string {
+  return `kumito: ${d.severity} ${d.ruleId} ${escape(d.message)}\n`;
 }
