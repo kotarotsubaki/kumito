@@ -23,12 +23,20 @@
  *   character) and each string argument at the top level of `image-set(` /
  *   `-webkit-image-set(`, and inserts basePath before the leading `/` of an internal URL,
  *   quoted or unquoted. Quotes, whitespace and every other byte are kept.
- * - W-3 (JS): on t1, with jsStringReferences: set A = literals whose decoded path is a
- *   page URL, an asset site path ('/' + outPath) or a redirect source -> basePath inserted
- *   right after the opening quote or backtick. Set B = literals whose decoded path is a
- *   CSS/JS source site path ('/' + SourceFile.path, group segments kept) -> content
- *   becomes basePath + '/_kumito/<name>.<h>.<ext>' followed by the literal's query and
- *   fragment as written (the raw content tail when the raw content has no `\`).
+ * - W-3 (JS): on t1, with jsStringReferences: set A = literals whose decoded path names
+ *   something in the output set (SPEC-64 "exist in the output set of SPEC-26 or among the
+ *   assets"): the URL of a page that has a composition (compose/index.ts E-2; a page with
+ *   a URL but no composition, such as one whose text is null, is not in the output), an
+ *   asset site path ('/' + outPath; every asset is output), or a redirect source whose
+ *   redirect page is output (emit/index.ts M-3) -> basePath inserted right after the
+ *   opening quote or backtick. Membership is judged on the output set, never on the
+ *   source inventory (`site.files` URLs). Oracle (implementation stage): basePath
+ *   `/docs`, a composable index page auto-linking global JS that contains `"/broken/"`,
+ *   and `broken.html` with null text -> the output JS keeps `"/broken/"` unchanged.
+ *   Set B = literals whose decoded path is a CSS/JS source site path ('/' +
+ *   SourceFile.path, group segments kept) -> content becomes basePath +
+ *   '/_kumito/<name>.<h>.<ext>' followed by the literal's query and fragment as written
+ *   (the raw content tail when the raw content has no `\`).
  *   Hash input = t1 with A applied; output = t1 with A and B applied (emit/index M-4).
  *   Literals in neither set, and quote characters, are unchanged.
  * - W-4 (disable comments, CSS and JS): t0 = source text with every CRLF -> LF (a lone CR
@@ -41,8 +49,15 @@
  *   `kumito-disable` is removed; when its source line held only it (judged on its own
  *   file's source text), the spaces/tabs after the previous sibling text's last LF and the
  *   leading spaces/tabs plus one LF of the next sibling text are removed too, each only
- *   when that text comes from the same source file. Other comments are kept. No output
- *   contains `kumito-disable`.
+ *   when that text comes from the same source file. Other comments are kept.
  * - W-6 (positions): no transform here changes an Origin or a diagnostic location; those
  *   always refer to source text.
+ * - W-7 (only disable comments go): W-4 and W-5 remove exactly the qualifying comments
+ *   and the line parts they name. Every other occurrence of `kumito-disable` stays as
+ *   written: element text, attribute values, CSS strings and values, JS string and
+ *   template literals, comments whose trimmed body does not start with it, and asset
+ *   bytes. Oracle (implementation stage): `<p>kumito-disable</p>` and JS
+ *   `const label = "kumito-disable";` are output unchanged, while a
+ *   `<!-- kumito-disable ... -->` line and a `// kumito-disable ...` line in the same
+ *   fixture are removed with their line terminators.
  */

@@ -43,6 +43,7 @@
 
 import type { DefaultTreeAdapterMap } from 'parse5';
 import type { ComposedPage, Diagnostic, EffectiveConfig, SiteModel, SourceFile } from '../types.ts';
+import type { OriginSpan } from './origins.ts';
 
 type Document = DefaultTreeAdapterMap['document'];
 
@@ -53,7 +54,9 @@ type Document = DefaultTreeAdapterMap['document'];
  * the composed tree, each once (SPEC-25 order input); `title` is the page's title string
  * (REQ-006), `''` when the page has no title. `document` is owned by the caller after
  * return: emission mutates it, so it must not be shared between compositions, and
- * `page.html`/`page.origins` were taken before any mutation.
+ * `page.html`/`page.origins` were taken before any mutation. `spans` is
+ * `originSpans(document, page.origins)` taken at that same moment (origins.ts O-4):
+ * `spans.length === page.origins.length` and each span indexes `page.html`.
  */
 export type Composition = {
   page: ComposedPage;
@@ -62,6 +65,7 @@ export type Composition = {
   layouts: string[];
   parts: string[];
   title: string;
+  spans: OriginSpan[];
 };
 
 export type ComposeResult = {

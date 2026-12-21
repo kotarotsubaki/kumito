@@ -14,7 +14,8 @@
  * - M-1 (pre): as composeSite E-1, plus `head` already resolved from levels by the
  *   caller (this unit resolves no level; tests pass it directly).
  * - M-2 (post, pass-through): `pages` and `diagnostics` are exactly composeSite's, same
- *   order; emission adds no rule diagnostic.
+ *   order; emission adds no rule diagnostic. `spans[i]` is `compositions[i].spans`, the
+ *   offset map of `pages[i].html` (origins.ts O-4), so `spans.length === pages.length`.
  * - M-3 (post, output set, SPEC-26): `files` holds exactly: the HTML of every
  *   composition at `source.outPath`; `sitemap.xml`; one redirect page per redirect
  *   source that is not a page URL; every `asset` at its `outPath` with its source bytes;
@@ -29,12 +30,13 @@
  *   file; equal name with different bytes throws `hash collision: <path>` inside the
  *   boundary (-> M-5). `createHash` is looked up from `node:crypto` at call time.
  * - M-5 (failure guarantee): never throws. Any caught error gives exactly `{ pages: [],
- *   diagnostics: [internalError('internal fault: ' + escapeArg(reason, 128))], files: []
- *   }`; nothing partial is returned. A composeSite fault is returned as is.
+ *   diagnostics: [internalError('internal fault: ' + escapeArg(reason, 128))], files: [],
+ *   spans: [] }`; nothing partial is returned. A composeSite fault is returned as is.
  * - M-6 (side effects): as composeSite E-5; `node:crypto` is the only Node built-in used.
  *   Two calls with equal inputs give byte-equal `files`.
  */
 
+import type { OriginSpan } from '../compose/origins.ts';
 import type { ComposedPage, Diagnostic, EffectiveConfig, SiteModel } from '../types.ts';
 
 /**
@@ -60,6 +62,7 @@ export type EmitResult = {
   pages: ComposedPage[];
   diagnostics: Diagnostic[];
   files: OutputFile[];
+  spans: OriginSpan[][];
 };
 
 /** Pre: M-1. Post: M-2 to M-4. Failure: M-5. Side effects: M-6. */
