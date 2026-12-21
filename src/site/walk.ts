@@ -27,6 +27,10 @@
  *   installs no handler and keeps no state between calls.
  */
 
+import { readdir, readFile } from 'node:fs/promises';
+import { join } from 'node:path';
+import { compareCodePoints, escapeArg, ioError } from '../config/diagnostics.ts';
+import { isIgnoredPath } from '../config/validate.ts';
 import type { Diagnostic, EffectiveConfig } from '../types.ts';
 import type { Entry } from './model.ts';
 
@@ -42,6 +46,12 @@ export type WalkResult = {
   faults: Diagnostic[];
 };
 
+function errnoCode(error: unknown): string | null {
+  if (typeof error !== 'object' || error === null || !('code' in error)) return null;
+  const code = error.code;
+  return typeof code === 'string' && /^E[A-Z0-9]+$/.test(code) ? code : null;
+}
+
 /**
  * Pre: `config` comes from a successful loadConfig.
  * Post: W-1 to W-6. When `faults` is empty, `files` is exactly the regular files of
@@ -50,5 +60,49 @@ export type WalkResult = {
  * error, which the entry turns into kumito/internal.
  */
 export async function walk(config: EffectiveConfig): Promise<WalkResult> {
-  throw new Error('Not implemented');
+  const entries: Entry[] = [];
+  const files: { path: string; bytes: Uint8Array }[] = [];
+  const faults: Diagnostic[] = [];
+  const root = join(config.projectRoot, ...config.srcDir.split('/'));
+
+  const visit = async (absolute: string, relative: string): Promise<void> => {
+    let children;
+    try {
+      children = await readdir(absolute, { withFileTypes: true });
+    } catch (error) {
+      const code = errnoCode(error);
+      if (code === null) throw error;
+      faults.push(ioError(`I/O fault: cannot read ${escapeArg(relative, 128)}: ${code}`));
+      return;
+    }
+    children.sort((a, b) => compareCodePoints(a.name, b.name));
+    for (const child of children) {
+      if (isIgnoredPath(child.name)) continue;
+      const path = relative === '.' ? child.name : `${relative}/${child.name}`;
+      const full = join(absolute, child.name);
+      if (child.isSymbolicLink()) {
+        entries.push({ path, base: child.name, type: 'link' });
+      } else if (child.isDirectory()) {
+        entries.push({ path, base: child.name, type: 'dir' });
+        // Decision C: replacement with a link after this listing is outside U2's guarantee.
+        await visit(full, path);
+      } else if (child.isFile()) {
+        entries.push({ path, base: child.name, type: 'file' });
+        try {
+          // shortcut: a concurrent swap for a FIFO can block this read; U5 owns input changes.
+          const bytes = await readFile(full);
+          files.push({ path, bytes });
+        } catch (error) {
+          const code = errnoCode(error);
+          if (code === null) throw error;
+          faults.push(ioError(`I/O fault: cannot read ${escapeArg(path, 128)}: ${code}`));
+        }
+      } else {
+        faults.push(ioError(`I/O fault: not a regular file or folder: ${escapeArg(path, 128)}`));
+      }
+    }
+  };
+
+  await visit(root, '.');
+  return { entries, files, faults };
 }

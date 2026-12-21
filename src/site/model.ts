@@ -46,7 +46,7 @@ export const EXPECTED = {
  * under the root `_parts`, where groups have no meaning (REQ-003, REQ-008).
  */
 export function isGroup(segment: string): boolean {
-  throw new Error('Not implemented');
+  return /^\(.*\)$/.test(segment);
 }
 
 /**
@@ -56,7 +56,7 @@ export function isGroup(segment: string): boolean {
  * give false (OQ-7).
  */
 export function underRootParts(path: string): boolean {
-  throw new Error('Not implemented');
+  return path.startsWith('_parts/');
 }
 
 /**
@@ -66,7 +66,8 @@ export function underRootParts(path: string): boolean {
  * Callers that must tell "no dot" from "empty extension" test `base.includes('.')`.
  */
 export function splitName(base: string): { name: string; ext: string } {
-  throw new Error('Not implemented');
+  const dot = base.lastIndexOf('.');
+  return dot === -1 ? { name: base, ext: '' } : { name: base.slice(0, dot), ext: base.slice(dot + 1) };
 }
 
 /**
@@ -75,7 +76,8 @@ export function splitName(base: string): { name: string; ext: string } {
  * Post: `{ file: config.srcDir + '/' + rel, start: 1:1, end: 1:1 }`; a fresh object.
  */
 export function fileLoc(config: EffectiveConfig, rel: string): Location {
-  throw new Error('Not implemented');
+  const point = { line: 1, column: 1 };
+  return { file: `${config.srcDir}/${rel}`, start: { ...point }, end: { ...point } };
 }
 
 /**
@@ -94,5 +96,5 @@ export function violation(
   message: string,
   fix: string | null,
 ): Diagnostic {
-  throw new Error('Not implemented');
+  return { ruleId, severity: 'error', stage, message, locations, actual, expected, fix };
 }

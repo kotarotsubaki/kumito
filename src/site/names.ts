@@ -26,8 +26,13 @@
  *   entry's own path (REQ-016).
  */
 
+import { escapeArg } from '../config/diagnostics.ts';
 import type { Diagnostic, EffectiveConfig } from '../types.ts';
-import type { Entry } from './model.ts';
+import { EXPECTED, fileLoc, isGroup, splitName, underRootParts, violation, type Entry } from './model.ts';
+
+const GRAMMAR = /^[a-z0-9]+(-[a-z0-9]+)*$/;
+const EXTENSION = /^[a-z0-9]+$/;
+const WINDOWS = /^(con|prn|aux|nul|com[1-9]|lpt[1-9])$/i;
 
 /**
  * Pre: `entry` is a listed, non-ignored entry (M-1); `junkMatched` is true only for a
@@ -40,5 +45,41 @@ export function nameDiagnostics(
   entry: Entry,
   junkMatched: boolean,
 ): Diagnostic[] {
-  throw new Error('Not implemented');
+  if (junkMatched && entry.type === 'file') return [];
+  const diagnostics: Diagnostic[] = [];
+  const location = fileLoc(config, entry.path);
+  const escaped = escapeArg(entry.path, 128);
+  let validName = true;
+  if (!entry.base.startsWith('_')) {
+    if (entry.type === 'dir') {
+      const candidate = isGroup(entry.base) && !underRootParts(entry.path)
+        ? entry.base.slice(1, -1)
+        : entry.base;
+      validName = GRAMMAR.test(candidate);
+    } else {
+      const { name, ext } = splitName(entry.base);
+      validName = GRAMMAR.test(name) && (!entry.base.includes('.') || EXTENSION.test(ext));
+    }
+  }
+  if (!validName) {
+    diagnostics.push(violation(
+      'files/name-chars', 'source', [location], entry.base, EXPECTED['files/name-chars'],
+      `Invalid source name: ${escaped}`, null,
+    ));
+  }
+  const stem = entry.type === 'dir' ? entry.base : splitName(entry.base).name;
+  if (WINDOWS.test(stem) || /[. ]$/.test(entry.base)) {
+    diagnostics.push(violation(
+      'files/windows-reserved', 'source', [location], entry.base, EXPECTED['files/windows-reserved'],
+      `Windows-reserved source name: ${escaped}`, null,
+    ));
+  }
+  const rootParts = entry.type === 'dir' && entry.path === entry.base && entry.base === '_parts';
+  if (entry.base.startsWith('_') && !rootParts) {
+    diagnostics.push(violation(
+      'files/reserved-dir', 'source', [location], entry.path, EXPECTED['files/reserved-dir'],
+      `Reserved source name: ${escaped}`, null,
+    ));
+  }
+  return diagnostics;
 }

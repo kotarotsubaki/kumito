@@ -32,7 +32,9 @@
  * - C-7: inputs are not mutated; stage of C-2 and C-3 is `source`, location `fileLoc`.
  */
 
-import type { Diagnostic, EffectiveConfig, SourceFile } from '../types.ts';
+import { escapeArg } from '../config/diagnostics.ts';
+import type { Diagnostic, EffectiveConfig, SourceFile, SourceKind } from '../types.ts';
+import { EXPECTED, fileLoc, isGroup, splitName, underRootParts, violation } from './model.ts';
 
 /** `files` keeps input order; `junkMatched` holds srcDir-relative paths (C-4). */
 export type ClassificationResult = {
@@ -50,7 +52,24 @@ export type ClassificationResult = {
  * `allow` counts as `[]`). Pure; does not resolve rule levels (that is U4a).
  */
 export function isJunkMatched(config: EffectiveConfig, path: string): boolean {
-  throw new Error('Not implemented');
+  const base = path.split('/').pop() as string;
+  if (!/(~|\.swp|\.bak|\.orig|\.tmp)$/i.test(base)) return false;
+  const rule = config.rules['files/junk'];
+  if (rule === 'off') return false;
+  const allow = typeof rule === 'object' && rule !== null && !Array.isArray(rule)
+    ? (rule as { allow?: unknown }).allow
+    : undefined;
+  return !Array.isArray(allow) || !allow.includes(path);
+}
+
+function decodedText(ext: string, bytes: Uint8Array): string | null {
+  if (!['html', 'css', 'js', 'svg'].includes(ext)) return null;
+  try {
+    const text = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes);
+    return text.startsWith('\uFEFF') ? null : text;
+  } catch {
+    return null;
+  }
 }
 
 /**
@@ -61,5 +80,60 @@ export function classifyFiles(
   config: EffectiveConfig,
   inputs: readonly { path: string; bytes: Uint8Array }[],
 ): ClassificationResult {
-  throw new Error('Not implemented');
+  const files: SourceFile[] = [];
+  const diagnostics: Diagnostic[] = [];
+  const junkMatched = new Set<string>();
+
+  for (const input of inputs) {
+    const { path, bytes } = input;
+    const base = path.split('/').pop() as string;
+    const { name, ext } = splitName(base);
+    const junk = isJunkMatched(config, path);
+    if (junk) junkMatched.add(path);
+    let kind: SourceKind;
+    if (ext === 'html') {
+      if (underRootParts(path)) kind = 'part';
+      else if (base === 'layout.html') kind = 'layout';
+      else if (!path.includes('/') && /^[0-9]{3}$/.test(name) && Number(name) >= 400 && Number(name) <= 599) kind = 'error-page';
+      else kind = 'page';
+    } else if (ext === 'css') kind = 'css';
+    else if (ext === 'js') kind = 'js';
+    else kind = 'asset';
+
+    const location = fileLoc(config, path);
+    if (!junk && ext === 'html' && !underRootParts(path) && /^[0-9]{3}\.html$/.test(base) && kind !== 'error-page') {
+      diagnostics.push(violation(
+        'files/error-page-place', 'source', [location], path, EXPECTED['files/error-page-place'],
+        `Misplaced error page: ${escapeArg(path, 128)}`, null,
+      ));
+    }
+    if (!junk && underRootParts(path) && ext !== 'html' && ext !== 'css') {
+      diagnostics.push(violation(
+        'files/parts-content', 'source', [location], base.includes('.') ? `.${ext}` : '', EXPECTED['files/parts-content'],
+        `Unsupported file in _parts: ${escapeArg(path, 128)}`, null,
+      ));
+    }
+
+    const segments = path.split('/');
+    const routed = underRootParts(path)
+      ? path
+      : segments.filter((segment, index) => index === segments.length - 1 || !isGroup(segment)).join('/');
+    let url: string | undefined;
+    let outPath: string | null = null;
+    if (kind === 'page') {
+      if (routed === 'index.html' || routed.endsWith('/index.html')) {
+        outPath = routed;
+        if (routed === 'index.html') url = '/';
+        else url = `/${routed.slice(0, routed.lastIndexOf('/'))}/`;
+      } else {
+        const stem = routed.slice(0, -'.html'.length);
+        url = `/${stem}/`;
+        outPath = `${stem}/index.html`;
+      }
+    } else if (kind === 'error-page' || kind === 'asset') {
+      outPath = routed;
+    }
+    files.push({ path, kind, ...(url === undefined ? {} : { url }), outPath, bytes, text: decodedText(ext, bytes) });
+  }
+  return { files, diagnostics, junkMatched };
 }
