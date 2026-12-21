@@ -37,13 +37,18 @@
  *   escapeArg(reason, 128))] }`; partial results are discarded. kumito/io-error cannot
  *   occur because no I/O is performed.
  * - E-5 (side effects): no file-system, network, stdout or stderr access, no signal
- *   handler, no process.exit, no module-level mutable state; two calls with equal inputs
+ *   handler, no process termination, no module-level mutable state; two calls with equal inputs
  *   give deep-equal results and byte-equal `html`.
  */
 
 import type { DefaultTreeAdapterMap } from 'parse5';
+import { escapeArg, internalError } from '../config/diagnostics.ts';
 import type { ComposedPage, Diagnostic, EffectiveConfig, SiteModel, SourceFile } from '../types.ts';
+import { composePages, type TextPart } from './compose.ts';
 import type { OriginSpan } from './origins.ts';
+import type { Node, TextNode } from './parse.ts';
+import { redirectDiagnostics } from './redirects.ts';
+import { sourceDiagnostics } from './rules.ts';
 
 type Document = DefaultTreeAdapterMap['document'];
 
@@ -66,6 +71,8 @@ export type Composition = {
   parts: string[];
   title: string;
   spans: OriginSpan[];
+  sources: Map<Node, SourceFile>;
+  textParts: Map<TextNode, TextPart[]>;
 };
 
 export type ComposeResult = {
@@ -75,8 +82,22 @@ export type ComposeResult = {
 };
 
 /** Pre: E-1. Post: E-2, E-3. Failure: E-4. Side effects: E-5. */
-export declare function composeSite(
+export function composeSite(
   config: EffectiveConfig,
   configFileName: string,
   site: SiteModel,
-): ComposeResult;
+): ComposeResult {
+  try {
+    const source = sourceDiagnostics(config, site);
+    const composed = composePages(config, site);
+    const redirects = redirectDiagnostics(config, configFileName, site);
+    return {
+      pages: composed.compositions.map((composition) => composition.page),
+      compositions: composed.compositions,
+      diagnostics: [...source, ...composed.diagnostics, ...redirects],
+    };
+  } catch (error) {
+    const reason = error instanceof Error ? error.message : String(error);
+    return { pages: [], compositions: [], diagnostics: [internalError(`internal fault: ${escapeArg(reason, 128)}`)] };
+  }
+}

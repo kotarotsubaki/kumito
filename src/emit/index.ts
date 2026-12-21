@@ -1,50 +1,22 @@
 /*
- * Why: U5 needs, from one in-memory call, the complete output set of a site (pages, error
- * pages, hashed CSS and JS, assets, sitemap, redirect pages) together with the
- * composition diagnostics, so `check` and `build` judge exactly what would be written
- * (SPEC-25 to SPEC-27, SPEC-29, SPEC-62 to SPEC-64, REQ-001, REQ-009 to REQ-012,
- * REQ-014, REQ-015, REQ-017 to REQ-019).
- *
- * How: inside one try/catch: composeSite once -> CSS/JS text processing (CRLF -> LF,
- * disable-comment removal, basePath rewrite, hashing, JS hashed-URL substitution) ->
- * per composition: HTML reference rewrite, disable-comment removal and generated head
- * on the parse5 tree, then serialize -> assets -> sitemap and redirect pages -> sort.
- *
- * Contract:
- * - M-1 (pre): as composeSite E-1, plus `head` already resolved from levels by the
- *   caller (this unit resolves no level; tests pass it directly).
- * - M-2 (post, pass-through): `pages` and `diagnostics` are exactly composeSite's, same
- *   order; emission adds no rule diagnostic. `spans[i]` is `compositions[i].spans`, the
- *   offset map of `pages[i].html` (origins.ts O-4), so `spans.length === pages.length`.
- * - M-3 (post, output set, SPEC-26): `files` holds exactly: the HTML of every
- *   composition at `source.outPath`; `sitemap.xml`; one redirect page per redirect
- *   source that is not a page URL; every `asset` at its `outPath` with its source bytes;
- *   every CSS/JS file auto-linked from at least one composition; and, transitively, every
- *   CSS/JS file whose source site path a string literal of output JS names. CSS and JS are
- *   never present at their source paths. Paths are outDir-relative, '/'-separated, contain
- *   no basePath, are unique, and are sorted by compareCodePoints. Path conflicts with U2
- *   routes are files/route-conflict (U2) and are not re-detected.
- * - M-4 (hashing, SPEC-26): a CSS/JS file is named `_kumito/<base without ext>.<h>.<ext>`
- *   where `<h>` is the first 16 lowercase hex digits of SHA-256 over its UTF-8 text after
- *   basePath rewriting and before hashed-URL substitution. Equal name and bytes share one
- *   file; equal name with different bytes throws `hash collision: <path>` inside the
- *   boundary (-> M-5). `createHash` is looked up from `node:crypto` at call time.
- * - M-5 (failure guarantee): never throws. Any caught error gives exactly `{ pages: [],
- *   diagnostics: [internalError('internal fault: ' + escapeArg(reason, 128))], files: [],
- *   spans: [] }`; nothing partial is returned. A composeSite fault is returned as is.
- * - M-6 (side effects): as composeSite E-5; `node:crypto` is the only Node built-in used.
- *   Two calls with equal inputs give byte-equal `files`.
+ * Why: U5 needs the complete deterministic output set in memory.
+ * How: compose once, prepare and hash every CSS/JS source before JS hashed-name
+ * substitution, emit linked/referenced assets, then rewrite and serialize pages.
+ * Contract: all failures collapse to one kumito/internal; successful diagnostics and
+ * ComposedPage values are exactly those returned by composeSite.
  */
 
+import { createHash } from 'node:crypto';
+import { serialize } from 'parse5';
+import { composeSite, type Composition } from '../compose/index.ts';
 import type { OriginSpan } from '../compose/origins.ts';
-import type { ComposedPage, Diagnostic, EffectiveConfig, SiteModel } from '../types.ts';
+import { compareCodePoints, escapeArg, internalError } from '../config/diagnostics.ts';
+import { isGroup, underRootParts } from '../site/model.ts';
+import type { ComposedPage, Diagnostic, EffectiveConfig, SiteModel, SourceFile } from '../types.ts';
+import { redirectPages, sitemapXml } from './generated.ts';
+import { addGeneratedHead, linkedSources, type LinkedSources } from './head.ts';
+import { prepareCss, prepareJs, rewriteCss, rewriteHtml, rewriteJs } from './rewrite.ts';
 
-/**
- * Head arguments (SPEC-62, OQ-12). `allowOrigins` is `<F>`'s source list (`[]` when
- * html/form-action is off or has none), in configuration order. `noNetworkOff` decides
- * `<C>` completely: true when js/no-network resolves to off (value `"off"` or a level
- * whose default is null). The three `*Off` flags mean "the resolved level is off".
- */
 export type HeadArgs = {
   allowOrigins: string[];
   externalResourceOff: boolean;
@@ -52,12 +24,7 @@ export type HeadArgs = {
   noNetworkOff: boolean;
 };
 
-/** `path` is outDir-relative without basePath; `bytes` are the exact file contents. */
-export type OutputFile = {
-  path: string;
-  bytes: Uint8Array;
-};
-
+export type OutputFile = { path: string; bytes: Uint8Array };
 export type EmitResult = {
   pages: ComposedPage[];
   diagnostics: Diagnostic[];
@@ -65,10 +32,141 @@ export type EmitResult = {
   spans: OriginSpan[][];
 };
 
-/** Pre: M-1. Post: M-2 to M-4. Failure: M-5. Side effects: M-6. */
-export declare function emitSite(
+type Pending = {
+  file: SourceFile;
+  text: string;
+  valid: boolean;
+  hashInput: string;
+  output: string;
+  path: string;
+  referenced: string[];
+};
+
+function routed(file: SourceFile): string {
+  if (underRootParts(file.path)) return file.path;
+  const segments = file.path.split('/');
+  return segments.filter((segment, index) => index === segments.length - 1 || !isGroup(segment)).join('/');
+}
+
+function outputName(file: SourceFile, hashInput: string): string {
+  const base = file.path.split('/').pop() as string;
+  const dot = base.lastIndexOf('.');
+  const hash = createHash('sha256').update(hashInput, 'utf8').digest('hex').slice(0, 16);
+  return `_kumito/${base.slice(0, dot)}.${hash}${base.slice(dot)}`;
+}
+
+function sameBytes(a: Uint8Array, b: Uint8Array): boolean {
+  return a.length === b.length && a.every((value, index) => value === b[index]);
+}
+
+/** Pre: validated config and its resolved site. Never performs I/O or throws. */
+export function emitSite(
   config: EffectiveConfig,
   configFileName: string,
   site: SiteModel,
   head: HeadArgs,
-): EmitResult;
+): EmitResult {
+  try {
+    const composed = composeSite(config, configFileName, site);
+    if (composed.diagnostics.some((diagnostic) => diagnostic.stage === 'runtime')) {
+      return { pages: composed.pages, diagnostics: composed.diagnostics, files: [], spans: [] };
+    }
+    const links = new Map<Composition, LinkedSources>();
+    const used = new Set<string>();
+    for (const composition of composed.compositions) {
+      const linked = linkedSources(config, site, composition);
+      links.set(composition, linked);
+      for (const path of [...linked.css, ...linked.js]) used.add(path);
+    }
+
+    const pageUrls = new Set(site.files.filter((file) => file.kind === 'page' && file.url !== undefined).map((file) => file.url as string));
+    const outputPageUrls = new Set(composed.compositions.filter((composition) => composition.source.kind === 'page').map((composition) => composition.source.url as string));
+    const assetPaths = new Set(site.files.filter((file) => file.kind === 'asset' && file.outPath !== null).map((file) => `/${file.outPath}`));
+    const redirectSources = new Set(Object.keys(config.redirects).filter((source) => !pageUrls.has(source)));
+    const exists = (path: string): boolean => outputPageUrls.has(path) || assetPaths.has(path) || redirectSources.has(path);
+    const sourceBySitePath = new Map<string, SourceFile>();
+    for (const file of site.files) {
+      if ((file.kind === 'css' || file.kind === 'js') && file.text !== null && !sourceBySitePath.has(`/${routed(file)}`)) {
+        sourceBySitePath.set(`/${routed(file)}`, file);
+      }
+    }
+
+    const pending = new Map<string, Pending>();
+    for (const file of site.files) {
+      if ((file.kind !== 'css' && file.kind !== 'js') || file.text === null) continue;
+      if (file.kind === 'css') {
+        const prepared = prepareCss(file.text);
+        const output = rewriteCss(prepared.text, config.basePath, prepared.valid);
+        pending.set(file.path, { file, text: prepared.text, valid: prepared.valid, hashInput: output, output, path: '', referenced: [] });
+      } else {
+        const prepared = prepareJs(file.text);
+        const first = rewriteJs(prepared.text, config.basePath, exists, () => undefined, prepared.valid);
+        pending.set(file.path, { file, text: prepared.text, valid: prepared.valid, hashInput: first.hashInput, output: first.output, path: '', referenced: [] });
+      }
+    }
+    for (const item of pending.values()) item.path = outputName(item.file, item.hashInput);
+    const hashed = (decodedPath: string): { sourcePath: string; url: string } | undefined => {
+      const source = sourceBySitePath.get(decodedPath);
+      const item = source === undefined ? undefined : pending.get(source.path);
+      return source === undefined || item === undefined ? undefined : { sourcePath: source.path, url: `${config.basePath}/${item.path}` };
+    };
+    for (const item of pending.values()) {
+      if (item.file.kind !== 'js') continue;
+      const rewritten = rewriteJs(item.text, config.basePath, exists, hashed, item.valid);
+      item.output = rewritten.output;
+      item.referenced = rewritten.referenced;
+    }
+
+    let grew = true;
+    while (grew) {
+      grew = false;
+      for (const path of [...used]) {
+        const item = pending.get(path);
+        if (item?.file.kind !== 'js') continue;
+        for (const reference of item.referenced) {
+          if (!used.has(reference)) {
+            used.add(reference);
+            grew = true;
+          }
+        }
+      }
+    }
+
+    const files = new Map<string, Uint8Array>();
+    const encoder = new TextEncoder();
+    const add = (path: string, bytes: Uint8Array, hashedFile = false): void => {
+      const previous = files.get(path);
+      if (previous !== undefined) {
+        if (!sameBytes(previous, bytes) && hashedFile) throw new Error(`hash collision: ${path}`);
+        return;
+      }
+      files.set(path, bytes);
+    };
+    for (const composition of composed.compositions) {
+      rewriteHtml(composition, config);
+      const linked = links.get(composition) as LinkedSources;
+      addGeneratedHead(config, head, composition, linked, (sourcePath) => {
+        const item = pending.get(sourcePath);
+        if (item === undefined) throw new Error(`missing processed asset: ${sourcePath}`);
+        return `${config.basePath}/${item.path}`;
+      });
+      if (composition.source.outPath !== null) add(composition.source.outPath, encoder.encode(serialize(composition.document, { scriptingEnabled: false })));
+    }
+    add('sitemap.xml', encoder.encode(sitemapXml(config, composed.compositions)));
+    for (const redirect of redirectPages(config, site)) add(redirect.path, encoder.encode(redirect.text));
+    for (const file of site.files) if (file.kind === 'asset' && file.outPath !== null) add(file.outPath, new Uint8Array(file.bytes));
+    for (const path of used) {
+      const item = pending.get(path);
+      if (item !== undefined) add(item.path, encoder.encode(item.output), true);
+    }
+    return {
+      pages: composed.pages,
+      diagnostics: composed.diagnostics,
+      files: [...files].map(([path, bytes]) => ({ path, bytes })).sort((a, b) => compareCodePoints(a.path, b.path)),
+      spans: composed.compositions.map((composition) => composition.spans),
+    };
+  } catch (error) {
+    const reason = error instanceof Error ? error.message : String(error);
+    return { pages: [], diagnostics: [internalError(`internal fault: ${escapeArg(reason, 128)}`)], files: [], spans: [] };
+  }
+}

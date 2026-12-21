@@ -1,53 +1,13 @@
 /*
- * Why: emission (basePath rewrite) and the later HTML, CSS, JS and file rules (#7 to #10)
- * must agree on what a reference is and where it points; one shared, pure classifier and
- * one attribute table keep them from drifting (SPEC-64, REQ-013).
- *
- * How: string-prefix classification in the SPEC-64 order, an internal-path splitter with
- * UTF-8 percent-decoding, the SPEC-64 attribute table as data, the `link` exclusion test,
- * and the WHATWG srcset candidate scanner.
- *
- * Contract:
- * - F-1 (classification): `value` = `raw` with leading/trailing ASCII whitespace removed;
- *   then, first match wins, scheme names compared ASCII case-insensitively: `data:` ->
- *   `data`; `https:`, `http:` or a leading `//` -> `external`; `mailto:`/`tel:` ->
- *   `unchecked` when `inLinkHref` (the `href` of `a`/`area`), else `scheme`; any other
- *   `^[A-Za-z][A-Za-z0-9+.-]*:` -> `scheme`; leading `#` -> `same-page`; leading `/` ->
- *   `internal`; anything else (empty included) -> `relative`.
- * - F-2 (internal split): only for `internal`: `path` = `value` up to the first `?` or `#`;
- *   `query` = from that `?` up to the first `#` after it; `fragment` = from the first `#`;
- *   each `''` when absent, and `path + query + fragment === value`. `decoded` =
- *   decodeURIComponent(path), or `null` when malformed (the target cannot exist).
- *   `linkFormFault` = the path (judged on `decoded`, on `path` when `decoded` is null) has
- *   a `.` or `..` segment, or an empty segment other than the leading one and the final
- *   one after a trailing `/` (`/a//b`, `/./`, `/a/../b/` fault; `/`, `/a/` do not). Other
- *   kinds leave these fields undefined.
- * - F-3 (table): REFERENCE_ATTRIBUTES lists exactly the SPEC-64 HTML rows: `a`/`area`
- *   `href`; `img`/`source` `src` (rewrite) and `srcset` (srcset); `video` `src`/`poster`;
- *   `audio`/`track` `src`; `link` `href`; `form` `action`; `button`/`input` `formaction`;
- *   `meta` `content` (og-image, only for `property="og:image"`), each with the table's
- *   existence and external rule IDs (`null` where "not checked" / "left as written") and
- *   the asset-reference flag (`false` for the form rows only). Element and attribute
- *   names are lowercase. Nothing outside the table is a reference.
- * - F-4 (isReferenceLink): false when the ASCII-whitespace-split, ASCII-lowercased `rel`
- *   tokens contain `stylesheet`, `modulepreload` or `canonical`, or contain `preload` with
- *   `as` (trimmed, lowercased) `style`/`script` or an href path (lowercased) ending
- *   `.css`/`.js`/`.mjs`; true otherwise (`rel="icon"` is true).
- * - F-5 (srcsetUrls): the WHATWG candidate scan: skip ASCII whitespace and commas; the URL
- *   is the following run of non-whitespace; if it ends with commas, they are removed and
- *   no descriptors are parsed (the next candidate starts right after); otherwise the
- *   descriptors are skipped up to the next comma outside parentheses. Returns the URL
- *   spans `[start, end)` within `value`, in order, never overlapping.
- * - F-6 (purity): no I/O, no throw for any string input, inputs not mutated.
+ * Why: HTML, CSS, JS and later checks need one reference vocabulary.
+ * How: classify trimmed strings in SPEC-64 order and expose the attribute table and
+ * srcset scanner as data/functions.
+ * Contract: internal references retain their raw query and fragment and decode only the path.
  */
 
-import type { DefaultTreeAdapterMap } from 'parse5';
-
-type Element = DefaultTreeAdapterMap['element'];
+import { ASCII_ONLY_WS, asciiLower, attr, trimAscii, type Element } from './parse.ts';
 
 export type RefKind = 'data' | 'external' | 'unchecked' | 'scheme' | 'same-page' | 'internal' | 'relative';
-
-/** `path`, `query`, `fragment`, `decoded`, `linkFormFault` are set only for `internal` (F-2). */
 export type Reference = {
   kind: RefKind;
   value: string;
@@ -58,10 +18,33 @@ export type Reference = {
   linkFormFault?: boolean;
 };
 
-/** Post: F-1, F-2. Total over all strings. */
-export declare function classifyReference(raw: string, inLinkHref: boolean): Reference;
+export function classifyReference(raw: string, inLinkHref: boolean): Reference {
+  const value = trimAscii(raw);
+  const lower = asciiLower(value);
+  if (lower.startsWith('data:')) return { kind: 'data', value };
+  if (lower.startsWith('https:') || lower.startsWith('http:') || value.startsWith('//')) return { kind: 'external', value };
+  if (lower.startsWith('mailto:') || lower.startsWith('tel:')) return { kind: inLinkHref ? 'unchecked' : 'scheme', value };
+  if (/^[A-Za-z][A-Za-z0-9+.-]*:/.test(value)) return { kind: 'scheme', value };
+  if (value.startsWith('#')) return { kind: 'same-page', value };
+  if (!value.startsWith('/')) return { kind: 'relative', value };
 
-/** One SPEC-64 row (F-3). `mode` is how emission rewrites the value (emit/rewrite.ts W-1). */
+  const hash = value.indexOf('#');
+  const question = value.indexOf('?');
+  const pathEnd = question >= 0 && (hash < 0 || question < hash) ? question : hash >= 0 ? hash : value.length;
+  const path = value.slice(0, pathEnd);
+  const query = question >= 0 && (hash < 0 || question < hash) ? value.slice(question, hash < 0 ? value.length : hash) : '';
+  const fragment = hash < 0 ? '' : value.slice(hash);
+  let decoded: string | null;
+  try { decoded = decodeURIComponent(path); } catch { decoded = null; }
+  const judged = decoded ?? path;
+  const segments = judged.split('/');
+  const linkFormFault = segments.some((segment, index) => {
+    if (segment === '.' || segment === '..') return true;
+    return segment === '' && index !== 0 && index !== segments.length - 1;
+  });
+  return { kind: 'internal', value, path, query, fragment, decoded, linkFormFault };
+}
+
 export type RefAttribute = {
   element: string;
   attribute: string;
@@ -71,10 +54,57 @@ export type RefAttribute = {
   assetReference: boolean;
 };
 
-export declare const REFERENCE_ATTRIBUTES: readonly RefAttribute[];
+const row = (element: string, attribute: string, mode: RefAttribute['mode'], existence: string, external: string | null, assetReference = true): RefAttribute =>
+  ({ element, attribute, mode, existence, external, assetReference });
 
-/** Pre: `link` is an HTML `link` element. Post: F-4. */
-export declare function isReferenceLink(link: Element): boolean;
+export const REFERENCE_ATTRIBUTES: readonly RefAttribute[] = [
+  row('a', 'href', 'rewrite', 'html/link-internal', 'html/link-external'),
+  row('area', 'href', 'rewrite', 'html/link-internal', 'html/link-external'),
+  ...['img', 'source'].flatMap((element) => [
+    row(element, 'src', 'rewrite', 'html/resource-exists', 'site/external-resource'),
+    row(element, 'srcset', 'srcset', 'html/resource-exists', 'site/external-resource'),
+  ]),
+  row('video', 'src', 'rewrite', 'html/resource-exists', 'site/external-resource'),
+  row('video', 'poster', 'rewrite', 'html/resource-exists', 'site/external-resource'),
+  row('audio', 'src', 'rewrite', 'html/resource-exists', 'site/external-resource'),
+  row('track', 'src', 'rewrite', 'html/resource-exists', 'site/external-resource'),
+  row('link', 'href', 'rewrite', 'html/resource-exists', null),
+  row('form', 'action', 'rewrite', 'html/link-internal', 'html/form-action', false),
+  row('button', 'formaction', 'rewrite', 'html/link-internal', 'html/form-action', false),
+  row('input', 'formaction', 'rewrite', 'html/link-internal', 'html/form-action', false),
+  row('meta', 'content', 'og-image', 'html/resource-exists', null),
+];
 
-/** Post: F-5. */
-export declare function srcsetUrls(value: string): { start: number; end: number }[];
+export function isReferenceLink(link: Element): boolean {
+  const rel = asciiLower(attr(link, 'rel')?.value ?? '').split(/[\t\n\f\r ]+/).filter(Boolean);
+  if (rel.some((token) => token === 'stylesheet' || token === 'modulepreload' || token === 'canonical')) return false;
+  const as = asciiLower(trimAscii(attr(link, 'as')?.value ?? ''));
+  if (rel.includes('preload') && (as === 'style' || as === 'script')) return false;
+  const href = asciiLower(trimAscii(attr(link, 'href')?.value ?? '')).split(/[?#]/, 1)[0] ?? '';
+  return !/\.(?:css|js|mjs)$/.test(href);
+}
+
+export function srcsetUrls(value: string): { start: number; end: number }[] {
+  const spans: { start: number; end: number }[] = [];
+  let position = 0;
+  const whitespace = (c: string | undefined) => c !== undefined && ASCII_ONLY_WS.test(c);
+  while (position < value.length) {
+    while (position < value.length && (whitespace(value[position]) || value[position] === ',')) position += 1;
+    if (position >= value.length) break;
+    const start = position;
+    while (position < value.length && !whitespace(value[position])) position += 1;
+    let end = position;
+    while (end > start && value[end - 1] === ',') end -= 1;
+    if (end > start) spans.push({ start, end });
+    if (end !== position) continue;
+    let depth = 0;
+    while (position < value.length) {
+      const c = value[position];
+      if (c === '(') depth += 1;
+      else if (c === ')' && depth > 0) depth -= 1;
+      else if (c === ',' && depth === 0) { position += 1; break; }
+      position += 1;
+    }
+  }
+  return spans;
+}
