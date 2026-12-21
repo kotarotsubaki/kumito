@@ -8,6 +8,7 @@
 import assert from 'node:assert/strict';
 import { join } from 'node:path';
 import { test } from 'node:test';
+import type { DefaultTreeAdapterMap } from 'parse5';
 import type { Composition } from '../src/compose/index.ts';
 import { locationsOf, type OriginSpan } from '../src/compose/origins.ts';
 import { summarize } from './helpers/assert.ts';
@@ -33,9 +34,86 @@ function spanFor(c: Composition, kind: OriginSpan['kind'], text: string, nth = 0
   return found[nth]!;
 }
 
+type TreeNode = DefaultTreeAdapterMap['node'];
+type TreeElement = DefaultTreeAdapterMap['element'];
+type TreeAttr = TreeElement['attrs'][number];
+type ExpectedSpan = { kind: OriginSpan['kind']; start: number; end: number };
+
+const HTML_NS = 'http://www.w3.org/1999/xhtml';
+// parse5 serializer rules with scriptingEnabled: false (raw-text parents, void elements, escapes).
+const RAW_TEXT = new Set(['style', 'script', 'xmp', 'iframe', 'noembed', 'noframes', 'plaintext']);
+const VOID = new Set(['area', 'base', 'basefont', 'bgsound', 'br', 'col', 'embed', 'frame', 'hr', 'img', 'input', 'keygen', 'link', 'meta', 'param', 'source', 'track', 'wbr']);
+const escapeText = (s: string) => s.replace(/&/g, '&amp;').replace(/\u00a0/g, '&nbsp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+const escapeAttr = (s: string) => s.replace(/&/g, '&amp;').replace(/\u00a0/g, '&nbsp;').replace(/"/g, '&quot;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+
+function attrText(a: TreeAttr): string {
+  let name = a.name;
+  if (a.namespace === 'http://www.w3.org/XML/1998/namespace') name = `xml:${a.name}`;
+  else if (a.namespace === 'http://www.w3.org/2000/xmlns/') name = a.name === 'xmlns' ? 'xmlns' : `xmlns:${a.name}`;
+  else if (a.namespace === 'http://www.w3.org/1999/xlink') name = `xlink:${a.name}`;
+  else if (a.namespace) name = `${a.prefix}:${a.name}`;
+  return `${name}="${escapeAttr(a.value)}"`;
+}
+
+/**
+ * Independently of the production code, walks Composition.document in serialization order
+ * (template content included) and returns the html it serializes to plus one expected span
+ * per element, attribute and text node (O-1, O-4).
+ */
+function treeSpans(document: Composition['document']): { html: string; spans: ExpectedSpan[] } {
+  let html = '';
+  const spans: ExpectedSpan[] = [];
+  const visit = (node: TreeNode): void => {
+    if (node.nodeName === '#documentType') {
+      html += `<!DOCTYPE ${(node as DefaultTreeAdapterMap['documentType']).name}>`;
+      return;
+    }
+    if (node.nodeName === '#comment') {
+      html += `<!--${(node as DefaultTreeAdapterMap['commentNode']).data}-->`;
+      return;
+    }
+    if (node.nodeName === '#text') {
+      const parent = (node as DefaultTreeAdapterMap['textNode']).parentNode;
+      const raw = parent !== null && 'tagName' in parent && parent.namespaceURI === HTML_NS && RAW_TEXT.has(parent.tagName);
+      const value = (node as DefaultTreeAdapterMap['textNode']).value;
+      const text = raw ? value : escapeText(value);
+      spans.push({ kind: 'text', start: html.length, end: html.length + text.length });
+      html += text;
+      return;
+    }
+    const el = node as TreeElement;
+    const start = html.length;
+    html += `<${el.tagName}`;
+    const attrs: ExpectedSpan[] = [];
+    for (const a of el.attrs) {
+      html += ' ';
+      const text = attrText(a);
+      attrs.push({ kind: 'attribute', start: html.length, end: html.length + text.length });
+      html += text;
+    }
+    html += '>';
+    spans.push({ kind: 'element', start, end: html.length }, ...attrs);
+    const isHtml = el.namespaceURI === HTML_NS;
+    if (isHtml && VOID.has(el.tagName)) return;
+    const children = isHtml && el.tagName === 'template' ? (el as DefaultTreeAdapterMap['template']).content.childNodes : el.childNodes;
+    for (const child of children) visit(child);
+    html += `</${el.tagName}>`;
+  };
+  for (const child of document.childNodes) visit(child);
+  return { html, spans };
+}
+
 /** The invariants of O-1 to O-4 on one composition. */
 function assertSpanInvariants(c: Composition): void {
   const { html, origins } = c.page;
+  // O-1/O-4 against the tree itself: every element, attribute and text node, one for one.
+  const tree = treeSpans(c.document);
+  assert.equal(tree.html, html, `${c.page.page}: Composition.document serializes to ComposedPage.html`);
+  assert.deepEqual(
+    c.spans.map(({ kind, start, end }) => ({ kind, start, end })),
+    tree.spans,
+    `${c.page.page}: one span per element, attribute and text node of the composed tree, in serialization order`,
+  );
   assert.equal(c.spans.length, origins.length, `${c.page.page}: one span per origin`);
   let elements = 0;
   for (let i = 0; i < c.spans.length; i += 1) {
@@ -202,10 +280,40 @@ test('SPEC-28 oracle (c): a raw-text part inside svg keeps the part Origin and t
   const c = await composeOne(t, { 'index.html': page, '_parts/s.html': '<style>a<b></b></style>' });
   const style = spanFor(c, 'element', '<style>');
   assert.equal(style.origin.file, 'src/_parts/s.html');
-  const text = c.spans.find((s) => s.kind === 'text' && s.origin.file === 'src/_parts/s.html');
-  assert.ok(text);
-  assert.deepEqual(locationsOf(text.origin).slice(1), [at('index.html', page, '<kumito-include src="s">')]);
-  assert.equal(spanFor(c, 'element', '<footer>').origin.file, 'src/index.html');
+  const call = at('index.html', page, '<kumito-include src="s">');
+  assert.deepEqual(locationsOf(style.origin), [at('_parts/s.html', '<style>a<b></b></style>', '<style>'), call]);
+  const text = spanFor(c, 'text', 'a<b></b>');
+  assert.deepEqual(locationsOf(text.origin), [at('_parts/s.html', '<style>a<b></b></style>', 'a<b></b>'), call]);
+  const footer = spanFor(c, 'element', '<footer>');
+  assert.deepEqual(locationsOf(footer.origin), [at('index.html', page, '<footer>')]);
+  const after = spanFor(c, 'text', 'after');
+  assert.deepEqual(locationsOf(after.origin), [at('index.html', page, 'after')]);
+});
+
+for (const host of ['svg', 'math'] as const) {
+  test(`SPEC-28 oracle (d): a kumito-slot inside ${host} keeps the page nodes' spans and Origins in place`, async (t) => {
+    const layout = layoutBody(`<${host}><kumito-slot></kumito-slot></${host}><footer>after</footer>`);
+    const page = '<title>T</title><b id="m">x</b>';
+    const c = await composeOne(t, { 'layout.html': layout, 'index.html': page });
+    const b = spanFor(c, 'element', '<b id="m">');
+    assert.deepEqual(locationsOf(b.origin), [at('index.html', page, '<b id="m">')]);
+    assert.deepEqual(locationsOf(spanFor(c, 'attribute', 'id="m"').origin), [at('index.html', page, 'id="m"')]);
+    assert.deepEqual(locationsOf(spanFor(c, 'text', 'x').origin), [at('index.html', page, 'x')]);
+    const hostSpan = spanFor(c, 'element', `<${host}>`);
+    assert.deepEqual(locationsOf(hostSpan.origin), [at('layout.html', layout, `<${host}>`)]);
+    assert.ok(hostSpan.start < b.start, `${host} start tag precedes the page node`);
+    assert.deepEqual(locationsOf(spanFor(c, 'element', '<footer>').origin), [at('layout.html', layout, '<footer>')]);
+    assert.deepEqual(locationsOf(spanFor(c, 'text', 'after').origin), [at('layout.html', layout, 'after')]);
+  });
+}
+
+test('SPEC-28 edge: template content and noscript children each have spans and Origins', async (t) => {
+  const page = '<title>T</title>\n<template><a href="/t/" class="k">t</a></template><noscript><p title="n">n</p></noscript>\n';
+  const c = await composeOne(t, { 'index.html': page });
+  assert.deepEqual(locationsOf(spanFor(c, 'element', '<a href="/t/" class="k">').origin), [at('index.html', page, '<a href="/t/" class="k">')]);
+  assert.deepEqual(locationsOf(spanFor(c, 'attribute', 'class="k"').origin), [at('index.html', page, 'class="k"')]);
+  assert.deepEqual(locationsOf(spanFor(c, 'attribute', 'title="n"').origin), [at('index.html', page, 'title="n"')]);
+  assert.deepEqual(locationsOf(spanFor(c, 'text', 'n').origin), [at('index.html', page, 'n</p>')].map((l) => ({ ...l, end: { line: l.start.line, column: l.start.column + 1 } })));
 });
 
 test('SPEC-28 oracle (e): an include written inside a layout script is raw text and is not expanded', async (t) => {

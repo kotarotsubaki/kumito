@@ -280,3 +280,75 @@ test('SPEC-27: kumito-disable text that is not a disable comment stays', async (
   assert.ok(html.includes('<!-- note: kumito-disable is documented -->'));
   assert.equal(fileText(run, hashedPath(run, /^_kumito\/app\.[0-9a-f]{16}\.js$/)), 'const label = "kumito-disable";\n');
 });
+
+// ---------------------------------------------------------------- JS edit context and lookup (tests review T1, T2, T5, T6)
+
+const APP_JS = /^_kumito\/app\.[0-9a-f]{16}\.js$/;
+
+test('SPEC-64 / TEST-48: a string operand of a concatenation stays unchanged even when its target exists; standalone literals are rewritten', async (t) => {
+  const app = [
+    'const y = "z";',
+    'const p = "/x" + y;',
+    'const q = "/guide/" + y;',
+    'const r = "/a.css" + y;',
+    'const s = y + "/x";',
+    'const o = ("/guide/") + y;',
+    'const u = "/x";',
+    'const v = "/guide/";',
+    'const w = "/a.css";',
+    '',
+  ].join('\n');
+  const run = await runTree(t, {
+    'index.html': HOME,
+    'guide.html': '<title>G</title>\n<p>g</p>\n',
+    'x': new Uint8Array([0x78]),
+    'a.css': A_CSS,
+    'app.js': app,
+  }, { basePath: '/docs', globalJs: ['app.js'] });
+  const aCss = `_kumito/a.${hash16(A_CSS)}.css`;
+  const expected = app
+    .replace('const u = "/x";', 'const u = "/docs/x";')
+    .replace('const v = "/guide/";', 'const v = "/docs/guide/";')
+    .replace('const w = "/a.css";', `const w = "/docs/${aCss}";`);
+  assert.equal(fileText(run, hashedPath(run, APP_JS)), expected);
+  assert.ok(outPaths(run).includes('x'), 'the asset x exists in the output set');
+  assert.equal(fileText(run, aCss), A_CSS);
+});
+
+test('SPEC-64 / SPEC-26: a JS literal naming a CSS or JS by its site path with group directories removed becomes the hashed URL', async (t) => {
+  const lib = 'export const v = 1;\n';
+  const app = 'const a = "/a.css";\nconst l = "/lib.js";\n';
+  const run = await runTree(t, {
+    'index.html': HOME,
+    '(docs)/a.css': A_CSS,
+    '(docs)/lib.js': lib,
+    'app.js': app,
+  }, { basePath: '/docs', globalJs: ['app.js'] });
+  const aCss = `_kumito/a.${hash16(A_CSS)}.css`;
+  const libJs = `_kumito/lib.${hash16(lib)}.js`;
+  assert.ok(outPaths(run).includes(aCss), summarize(outPaths(run)));
+  assert.ok(outPaths(run).includes(libJs), summarize(outPaths(run)));
+  assert.equal(fileText(run, aCss), A_CSS);
+  assert.equal(fileText(run, libJs), lib);
+  assert.equal(fileText(run, hashedPath(run, APP_JS)), `const a = "/docs/${aCss}";\nconst l = "/docs/${libJs}";\n`);
+  for (const p of outPaths(run)) assert.equal(p.includes('(docs)'), false, `no group directory in output path ${p}`);
+});
+
+test('SPEC-64: JS literals are not trimmed: "/a.css " and " /a.css" stay; "/a.css" becomes the hashed URL', async (t) => {
+  const app = 'const a = "/a.css ";\nconst b = " /a.css";\nconst c = "/a.css";\nconst d = \'/a.css\t\';\n';
+  const run = await runTree(t, { 'index.html': HOME, 'a.css': A_CSS, 'app.js': app }, { basePath: '/docs', globalJs: ['app.js'] });
+  const aCss = `/docs/_kumito/a.${hash16(A_CSS)}.css`;
+  assert.equal(fileText(run, hashedPath(run, APP_JS)), `const a = "/a.css ";\nconst b = " /a.css";\nconst c = "${aCss}";\nconst d = '/a.css\t';\n`);
+});
+
+test('SPEC-64: an expressionless template literal keeps its backticks and its raw query and fragment on hashed substitution', async (t) => {
+  const lib = 'export const v = 1;\n';
+  const app = 'const a = `/a.css?v=\\u0031#x`;\nconst b = `/lib.js#top`;\nconst c = `/a.css?q=a&b=%20#frag`;\n';
+  const run = await runTree(t, { 'index.html': HOME, 'a.css': A_CSS, 'lib.js': lib, 'app.js': app }, { basePath: '/docs', globalJs: ['app.js'] });
+  const aCss = `/docs/_kumito/a.${hash16(A_CSS)}.css`;
+  const libJs = `/docs/_kumito/lib.${hash16(lib)}.js`;
+  assert.equal(
+    fileText(run, hashedPath(run, APP_JS)),
+    `const a = \`${aCss}?v=\\u0031#x\`;\nconst b = \`${libJs}#top\`;\nconst c = \`${aCss}?q=a&b=%20#frag\`;\n`,
+  );
+});

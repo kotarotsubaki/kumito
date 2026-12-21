@@ -144,3 +144,32 @@ test('SPEC-24 edge: layout defaults stay when the page has no meta with that key
   const head = headOf(run.result.pages.find((p) => p.page === 'index.html')!.html);
   assert.equal(head, '<head>\n<title>Home</title>\n<meta name="description" content="Layout">\n<meta property="og:type" content="website">\n</head>');
 });
+
+// ---------------------------------------------------------------- tests review T4: only direct head metas are defaults
+
+test('SPEC-24 edge: metas inside template/noscript in the outer head are neither defaults nor the insertion anchor', async (t) => {
+  const head = '<template><meta name="description" content="T"></template>\n<noscript><meta name="robots" content="index"></noscript>\n<meta property="og:type" content="website">\n<template><meta name="author" content="TA"></template>\n';
+  const run = await runTree(t, {
+    'layout.html': layoutWith('%s', head),
+    'index.html': '<title>Home</title>\n<meta name="description" content="Page">\n<meta name="robots" content="noindex">\n<meta property="og:type" content="article">\n<p>x</p>\n',
+  });
+  const html = run.result.pages.find((p) => p.page === 'index.html')!.html;
+  assert.equal(
+    headOf(html),
+    '<head>\n<title>Home</title>\n<template><meta name="description" content="T"></template>\n<noscript><meta name="robots" content="index"></noscript>\n<meta property="og:type" content="article"><meta name="description" content="Page"><meta name="robots" content="noindex">\n<template><meta name="author" content="TA"></template>\n</head>',
+  );
+  assert.equal(fileText(run, 'index.html').includes('<template><meta name="description" content="T"></template>'), true, 'the nested meta keeps its content in the output');
+});
+
+test('SPEC-24 edge: with no direct meta in the outer head, page metas go right after the title, never into noscript or template', async (t) => {
+  const head = '<noscript><meta name="description" content="N"></noscript>\n<template><meta property="og:type" content="website"></template>\n';
+  const run = await runTree(t, {
+    'layout.html': layoutWith('%s', head),
+    'index.html': '<title>Home</title>\n<meta name="description" content="Page">\n<meta property="og:type" content="article">\n<p>x</p>\n',
+  });
+  const html = run.result.pages.find((p) => p.page === 'index.html')!.html;
+  assert.equal(
+    headOf(html),
+    '<head>\n<title>Home</title><meta name="description" content="Page"><meta property="og:type" content="article">\n<noscript><meta name="description" content="N"></noscript>\n<template><meta property="og:type" content="website"></template>\n</head>',
+  );
+});

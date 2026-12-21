@@ -175,3 +175,52 @@ test('SPEC-63 (1): template and noscript content are serialized as elements', as
   const run = await runTree(t, { 'index.html': '<title>Home</title>\n<noscript><p>n</p></noscript><template><p>t</p></template>\n' });
   assert.ok(fileText(run, 'index.html').includes('<noscript><p>n</p></noscript><template><p>t</p></template>'), summarize(fileText(run, 'index.html')));
 });
+
+// ---------------------------------------------------------------- tests review T3, T8
+
+test('SPEC-63 (2)(3): a CRLF source whose last line is a disable comment with no terminator keeps the preceding LF (CSS)', async (t) => {
+  const cases: [string, string][] = [
+    ['a{}\r\n/* kumito-disable-next-line css/color-format -- reason */', 'a{}\n'],
+    ['a{}\r\nb{}\r\n  /* kumito-disable-next-line css/color-format -- reason */', 'a{}\nb{}\n'],
+  ];
+  for (const [source, want] of cases) {
+    const run = await runTree(t, { 'index.html': HOME, 'index.css': source });
+    assert.equal(cssOut(run), want, JSON.stringify(source));
+  }
+});
+
+test('SPEC-63 (2)(3): a CRLF source whose last line is a disable comment with no terminator keeps the preceding LF (JS)', async (t) => {
+  const cases: [string, string][] = [
+    ['let a = 1;\r\n/* kumito-disable-next-line js/x -- reason */', 'let a = 1;\n'],
+    ['let a = 1;\r\n// kumito-disable-next-line js/x -- reason', 'let a = 1;\n'],
+  ];
+  for (const [source, want] of cases) {
+    const run = await runTree(t, { 'index.html': HOME, 'index.js': source }, { pageJs: ['index.html'] });
+    assert.equal(jsOut(run), want, JSON.stringify(source));
+  }
+});
+
+test('SPEC-63 (1)(3): an HTML disable comment on the last line of a CRLF page without a final terminator', async (t) => {
+  const run = await runTree(t, { 'index.html': '<title>Home</title>\r\n<p>x</p>\r\n<!-- kumito-disable-next-line html/x -- r -->' });
+  const html = fileText(run, 'index.html');
+  assert.doesNotMatch(html, /kumito-disable/);
+  assert.equal(html.includes('\r'), false);
+  assert.ok(html.includes('<p>x</p>\n\n\n\n</body>'), html);
+});
+
+test('SPEC-27 / SPEC-63 (3): a layout disable-comment line right before the slot is removed with its LF when page text follows across the seam', async (t) => {
+  const layout = '<!doctype html>\n<html lang="en">\n<head>\n<title>%s</title>\n</head>\n<body>\n<!-- kumito-disable-next-line html/x -- r -->\n<kumito-slot></kumito-slot>\n</body>\n</html>\n';
+  const run = await runTree(t, { 'layout.html': layout, 'index.html': '<title>Home</title>Hello' });
+  const html = fileText(run, 'index.html');
+  assert.doesNotMatch(html, /kumito-disable/);
+  // <body>LF stays (line 6 terminator); line 7 and its LF go; then page "Hello" and the layout LFs after the slot, </body> and </html>.
+  assert.ok(html.endsWith('<body>\nHello\n\n\n</body></html>'), JSON.stringify(html));
+});
+
+test('SPEC-27 / SPEC-63 (3): a CRLF layout disable-comment line before the slot, page text with its own LF, ordinary comment kept', async (t) => {
+  const layout = '<!doctype html>\r\n<html lang="en">\r\n<head>\r\n<title>%s</title>\r\n</head>\r\n<body>\r\n<!-- keep -->\r\n<!-- kumito-disable-next-line html/x -- r -->\r\n<kumito-slot></kumito-slot>\r\n</body>\r\n</html>\r\n';
+  const run = await runTree(t, { 'layout.html': layout, 'index.html': '<title>Home</title>Hello\nworld' });
+  const html = fileText(run, 'index.html');
+  assert.doesNotMatch(html, /kumito-disable/);
+  assert.ok(html.endsWith('<body>\n<!-- keep -->\nHello\nworld\n\n\n</body></html>'), JSON.stringify(html));
+});
