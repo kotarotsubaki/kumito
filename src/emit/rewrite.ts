@@ -11,7 +11,7 @@ import type { DefaultTreeAdapterMap } from 'parse5';
 import type { EffectiveConfig, SourceFile } from '../types.ts';
 import type { Composition } from '../compose/index.ts';
 import { jsStringReferences, type JsReference } from '../compose/js-strings.ts';
-import { HTML_NS, asciiLower, attr, isElement, walk, type Element, type TextNode } from '../compose/parse.ts';
+import { HTML_NS, asciiLower, attr, elements, isElement, walk, type Element, type TextNode } from '../compose/parse.ts';
 import { REFERENCE_ATTRIBUTES, classifyReference, isReferenceLink, srcsetUrls } from '../compose/references.ts';
 import type { TextPart } from '../compose/compose.ts';
 
@@ -203,10 +203,16 @@ export function rewriteCss(text: string, basePath: string, valid = true): string
 }
 
 function rawTail(raw: string): string {
-  const question = raw.indexOf('?');
-  const hash = raw.indexOf('#');
-  const index = question < 0 ? hash : hash < 0 ? question : Math.min(question, hash);
-  return index < 0 ? '' : raw.slice(index);
+  const escapedDelimiter = /\\(?:[?#]|x(?:3[fF]|23)|u(?:003[fF]|0023|\{0*(?:3[fF]|23)\})|0?(?:43|77))/y;
+  for (let index = 0; index < raw.length; index += 1) {
+    const c = raw[index];
+    if (c === '?' || c === '#') return raw.slice(index);
+    if (c !== '\\') continue;
+    escapedDelimiter.lastIndex = index;
+    if (escapedDelimiter.test(raw)) return raw.slice(index);
+    index += 1;
+  }
+  return '';
 }
 
 export type JsRewrite = { hashInput: string; output: string; referenced: string[] };
@@ -240,11 +246,15 @@ export function rewriteJs(
 }
 
 export function rewriteHtml(composition: Composition, config: EffectiveConfig): void {
+  const outerHead = elements(composition.document).find((node) => node.namespaceURI === HTML_NS && node.tagName === 'head');
+  const generatedHead = new Set<Element>();
+  if (outerHead !== undefined) walk(outerHead, (node) => { if (isElement(node)) generatedHead.add(node); });
   walk(composition.document, (node) => {
     if (!isElement(node) || node.namespaceURI !== HTML_NS) return;
+    const inOuterLayoutHead = generatedHead.has(node) && composition.sources.get(node)?.path === composition.layouts[0];
     for (const row of REFERENCE_ATTRIBUTES) {
       if (node.tagName !== row.element) continue;
-      if (row.element === 'link' && !isReferenceLink(node)) continue;
+      if (row.element === 'link' && !isReferenceLink(node, inOuterLayoutHead)) continue;
       if (row.mode === 'og-image' && attr(node, 'property')?.value !== 'og:image') continue;
       const attribute = attr(node, row.attribute);
       if (attribute === undefined) continue;

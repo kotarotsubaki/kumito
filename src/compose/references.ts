@@ -75,13 +75,14 @@ export const REFERENCE_ATTRIBUTES: readonly RefAttribute[] = [
   row('meta', 'content', 'og-image', 'html/resource-exists', null),
 ];
 
-export function isReferenceLink(link: Element): boolean {
+export function isReferenceLink(link: Element, inOuterLayoutHead = true): boolean {
   const rel = asciiLower(attr(link, 'rel')?.value ?? '').split(/[\t\n\f\r ]+/).filter(Boolean);
-  if (rel.some((token) => token === 'stylesheet' || token === 'modulepreload' || token === 'canonical')) return false;
+  if (rel.some((token) => token === 'stylesheet' || token === 'modulepreload')) return false;
+  if (inOuterLayoutHead && rel.includes('canonical')) return false;
   const as = asciiLower(trimAscii(attr(link, 'as')?.value ?? ''));
   if (rel.includes('preload') && (as === 'style' || as === 'script')) return false;
   const href = asciiLower(trimAscii(attr(link, 'href')?.value ?? '')).split(/[?#]/, 1)[0] ?? '';
-  return !/\.(?:css|js|mjs)$/.test(href);
+  return !(rel.includes('preload') && /\.(?:css|js|mjs)$/.test(href));
 }
 
 export function srcsetUrls(value: string): { start: number; end: number }[] {
