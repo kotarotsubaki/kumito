@@ -1,0 +1,13 @@
+{
+  "siteUrl": "https://example.com",
+  "globalCss": [
+    "layout.css",
+    "g.css"
+  ],
+  "globalJs": [
+    "app.js"
+  ],
+  "pageJs": [
+    "guide/x.html"
+  ]
+}

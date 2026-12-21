@@ -1,0 +1,10 @@
+{
+  "siteUrl": "https://example.com",
+  "basePath": "/docs",
+  "pageJs": [
+    "index.html"
+  ],
+  "redirects": {
+    "/old/": "/guide/"
+  }
+}

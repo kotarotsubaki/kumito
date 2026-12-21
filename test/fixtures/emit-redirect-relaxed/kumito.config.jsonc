@@ -1,0 +1,10 @@
+{
+  "siteUrl": "https://example.com",
+  "levels": {
+    "site": "relaxed"
+  },
+  "redirects": {
+    "/x/": "/y/",
+    "/y/": "/a/"
+  }
+}
