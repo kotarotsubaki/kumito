@@ -1,0 +1,7 @@
+{
+  "siteUrl": "https://example.com",
+  "basePath": "/docs",
+  "allowExternalResources": [
+    "https://img.example"
+  ]
+}

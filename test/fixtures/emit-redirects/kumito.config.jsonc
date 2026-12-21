@@ -1,0 +1,11 @@
+{
+  "siteUrl": "https://example.com",
+  "redirects": {
+    "/a/": "/b/",
+    "/c1/": "/c2/",
+    "/c2/": "/c1/",
+    "/gone/": "/missing/",
+    "/old/": "/b/",
+    "/x/": "/old/"
+  }
+}

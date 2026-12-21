@@ -1,0 +1,7 @@
+{
+  "siteUrl": "https://example.com",
+  "redirects": {
+    "/old/": "https://example.org/new/"
+  },
+  "allowExternalRedirects": false
+}
