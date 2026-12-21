@@ -352,3 +352,128 @@ test('SPEC-64: an expressionless template literal keeps its backticks and its ra
     `const a = \`${aCss}?v=\\u0031#x\`;\nconst b = \`${libJs}#top\`;\nconst c = \`${aCss}?q=a&b=%20#frag\`;\n`,
   );
 });
+
+// ---------------------------------------------------------------- code review iteration 2 (C1-1, C1-2, C1-3)
+
+test('SPEC-64: an escaped ? or # delimiter keeps the raw tail, escape included, on hashed substitution in quotes and templates', async (t) => {
+  const lib = 'export const v = 1;\n';
+  // Script code (not a module), so legacy octal escapes parse.
+  const app = [
+    'const a = "/a.css\\u003fq=1";',
+    "const b = '/a.css\\x23top';",
+    'const c = `/a.css\\u{3F}x`;',
+    'const d = "/a.css\\?x";',
+    'const e = "/a.css\\043y";',
+    'const f = `/lib.js\\u0023frag`;',
+    "const g = '/lib.js\\x3Fv=2';",
+    'const h = `/a.css\\x3f#z`;',
+    'const i = "/a.css\\u{00023}k";',
+    "const j = '/a.css\\077p';",
+    'const k = "/a.css\\u003F";',
+    '',
+  ].join('\n');
+  const run = await runTree(t, { 'index.html': HOME, 'a.css': A_CSS, 'lib.js': lib, 'app.js': app }, { basePath: '/docs', globalJs: ['app.js'] });
+  const aCss = `/docs/_kumito/a.${hash16(A_CSS)}.css`;
+  const libJs = `/docs/_kumito/lib.${hash16(lib)}.js`;
+  const expected = [
+    `const a = "${aCss}\\u003fq=1";`,
+    `const b = '${aCss}\\x23top';`,
+    `const c = \`${aCss}\\u{3F}x\`;`,
+    `const d = "${aCss}\\?x";`,
+    `const e = "${aCss}\\043y";`,
+    `const f = \`${libJs}\\u0023frag\`;`,
+    `const g = '${libJs}\\x3Fv=2';`,
+    `const h = \`${aCss}\\x3f#z\`;`,
+    `const i = "${aCss}\\u{00023}k";`,
+    `const j = '${aCss}\\077p';`,
+    `const k = "${aCss}\\u003F";`,
+    '',
+  ].join('\n');
+  assert.equal(fileText(run, hashedPath(run, APP_JS)), expected);
+});
+
+test('SPEC-64: an escaped character that is not ? or # is not a delimiter; an escaped backslash before ? is not an escaped delimiter', async (t) => {
+  // "/a.cssA" names /a.cssA and "/a.css\\?x" names /a.css\ (both missing), so they stay as written.
+  const app = 'const a = "/a.css\\u0041";\nconst b = "/a.css\\\\?x";\nconst c = "/a.css\\u0040x";\n';
+  const run = await runTree(t, { 'index.html': HOME, 'a.css': A_CSS, 'app.js': app }, { basePath: '/docs', globalJs: ['app.js'] });
+  assert.equal(fileText(run, hashedPath(run, APP_JS)), app);
+});
+
+test('SPEC-64: a link with a .css/.js/.mjs href and a rel other than stylesheet, modulepreload or preload gets basePath; preload of those stays', async (t) => {
+  const layout = [
+    '<!doctype html>', '<html lang="en">', '<head>', '<title>%s</title>',
+    '<link rel="prefetch" href="/lib/x.mjs">',
+    '<link rel="alternate" href="/feed.css">',
+    '<link rel="icon" href="/i.js?v=1">',
+    '<link rel="preload" href="/x.js">',
+    '<link rel="preload" href="/y.CSS#a">',
+    '</head>', '<body>', '<kumito-slot></kumito-slot>', '</body>', '</html>', '',
+  ].join('\n');
+  const page = '<title>Home</title>\n<p>x</p>\n<link rel="prefetch" href="/p.js">\n<link rel="next" href="/n.css?q=1#f">\n<link rel="preload" as="fetch" href="/z.mjs">\n<link href="/plain.css">\n';
+  const run = await runTree(t, { 'layout.html': layout, 'index.html': page }, { basePath: '/docs' });
+  const html = fileText(run, 'index.html');
+  const head = headOf(html);
+  for (const want of [
+    '<link rel="prefetch" href="/docs/lib/x.mjs">',
+    '<link rel="alternate" href="/docs/feed.css">',
+    '<link rel="icon" href="/docs/i.js?v=1">',
+    '<link rel="preload" href="/x.js">',
+    '<link rel="preload" href="/y.CSS#a">',
+  ]) assert.ok(head.includes(want), `${want} in ${head}`);
+  for (const want of [
+    '<link rel="prefetch" href="/docs/p.js">',
+    '<link rel="next" href="/docs/n.css?q=1#f">',
+    '<link rel="preload" as="fetch" href="/z.mjs">',
+    '<link href="/docs/plain.css">',
+  ]) assert.ok(html.includes(want), `${want} in ${html}`);
+});
+
+test('SPEC-27 / SPEC-64: a canonical link outside an outer layout head gets basePath; in the root or group outer layout head it stays as written', async (t) => {
+  const rootLayout = [
+    '<!doctype html>', '<html lang="en">', '<head>', '<title>%s</title>',
+    '<link rel="canonical" href="/rc/">',
+    '<template><link rel="canonical" href="/rtc/"></template>',
+    '<noscript><link rel="canonical" href="/rnc/"></noscript>',
+    '</head>', '<body>',
+    '<link rel="canonical" href="/lb/">',
+    '<template><link rel="canonical" href="/btc/"></template>',
+    '<kumito-include src="p"></kumito-include>',
+    '<kumito-slot></kumito-slot>', '</body>', '</html>', '',
+  ].join('\n');
+  const groupLayout = [
+    '<!doctype html>', '<html lang="en">', '<head>', '<title>%s</title>',
+    '<link rel="CANONICAL" href="/gc/">',
+    '</head>', '<body>', '<link rel="canonical" href="/gb/">', '<kumito-slot></kumito-slot>', '</body>', '</html>', '',
+  ].join('\n');
+  const run = await runTree(t, {
+    'layout.html': rootLayout,
+    '_parts/p.html': '<link rel="canonical" href="/partc/">\n',
+    'index.html': '<title>Home</title>\n<p>x</p>\n',
+    'guide/layout.html': '<div><link rel="canonical" href="/innerc/"><kumito-slot></kumito-slot></div>\n',
+    'guide/index.html': '<title>Guide</title>\n<p>g</p>\n<link rel="canonical" href="/pc/">\n',
+    '(blog)/layout.html': groupLayout,
+    '(blog)/post.html': '<title>Post</title>\n<p>b</p>\n',
+  }, { basePath: '/docs' });
+
+  const guide = fileText(run, 'guide/index.html');
+  const guideHead = headOf(guide);
+  for (const want of ['<link rel="canonical" href="/rc/">', '<link rel="canonical" href="/rtc/">', '<link rel="canonical" href="/rnc/">']) {
+    assert.ok(guideHead.includes(want), `${want} stays in the outer head: ${guideHead}`);
+  }
+  assert.ok(guideHead.includes('<link rel="canonical" href="https://example.com/docs/guide/">'), 'the generated canonical');
+  for (const want of [
+    '<link rel="canonical" href="/docs/lb/">',
+    '<link rel="canonical" href="/docs/btc/">',
+    '<link rel="canonical" href="/docs/partc/">',
+    '<link rel="canonical" href="/docs/innerc/">',
+    '<link rel="canonical" href="/docs/pc/">',
+  ]) assert.ok(guide.includes(want), `${want} in ${guide}`);
+  for (const bad of ['href="/lb/"', 'href="/btc/"', 'href="/partc/"', 'href="/innerc/"', 'href="/pc/"', 'href="/docs/rc/"', 'href="/docs/rtc/"', 'href="/docs/rnc/"']) {
+    assert.equal(guide.includes(bad), false, `${bad} must not appear in ${guide}`);
+  }
+
+  const post = fileText(run, 'post/index.html');
+  assert.ok(headOf(post).includes('<link rel="CANONICAL" href="/gc/">'), headOf(post));
+  assert.ok(post.includes('<link rel="canonical" href="/docs/gb/">'), post);
+  assert.equal(post.includes('href="/docs/gc/"'), false, post);
+});

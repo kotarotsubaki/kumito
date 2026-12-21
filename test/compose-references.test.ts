@@ -217,3 +217,39 @@ test('SPEC-64: the value of an escaped literal is its cooked value', () => {
   const refs = jsStringReferences('const a = "\\u002Fa\\u002F";\n', 'src/a.js');
   assert.deepEqual(refs.map((r) => r.value), ['/a/']);
 });
+
+// ---------------------------------------------------------------- code review iteration 2 (C1-2, C1-3)
+
+test('SPEC-64: the .css/.js/.mjs suffix exclusion applies only with rel preload; other rels with those hrefs are references', () => {
+  const included = [
+    '<link rel="prefetch" href="/lib/x.mjs">',
+    '<link rel="alternate" href="/feed.css">',
+    '<link rel="icon" href="/a.js">',
+    '<link rel="next" href="/n.CSS?q=1">',
+    '<link href="/plain.js#x">',
+    '<link rel="preload" as="fetch" href="/a.json">',
+    '<link rel="preload" as="font" href="/f.woff2">',
+    '<link rel="preload">',
+    '<link rel="preload" href="/a.css.map">',
+  ];
+  for (const html of included) assert.equal(isReferenceLink(linkOf(html)), true, html);
+  const excluded = [
+    '<link rel="PRELOAD" href="/A.JS">',
+    '<link rel="preload" href=" /a.css ">',
+    '<link rel="prefetch preload" href="/x.mjs?y">',
+    '<link rel="preload" as="fetch" href="/z.mjs">',
+    '<link rel="preload" as="image" href="/a.css">',
+  ];
+  for (const html of excluded) assert.equal(isReferenceLink(linkOf(html)), false, html);
+});
+
+test('SPEC-64: a canonical link is excluded only inside an outer layout head; elsewhere it is a reference', () => {
+  for (const html of ['<link rel="canonical" href="/">', '<link rel="Alternate CANONICAL" href="/x/">']) {
+    assert.equal(isReferenceLink(linkOf(html), true), false, html);
+    assert.equal(isReferenceLink(linkOf(html), false), true, html);
+  }
+  for (const html of ['<link rel="stylesheet" href="/a.css">', '<link rel="modulepreload" href="/a.js">', '<link rel="preload" href="/a.js">']) {
+    assert.equal(isReferenceLink(linkOf(html), false), false, `${html} is excluded in any location`);
+  }
+  assert.equal(isReferenceLink(linkOf('<link rel="icon" href="/favicon.ico">'), false), true);
+});
