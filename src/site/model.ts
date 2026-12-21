@@ -1,16 +1,28 @@
 /*
  * Why: Every site-resolution stage must share one vocabulary for entries, paths and
- * diagnostics (SPEC-13 to SPEC-20).
+ * diagnostics, so that a rule's location, stage and expected text cannot drift between
+ * files (SPEC-13 to SPEC-20, REQ-001, REQ-016).
  *
- * How: Pure helpers operate on srcDir-relative `/`-separated paths and frozen shared
- * types. EXPECTED holds the catalog's normalized `spec.expected` texts (REQ-001).
+ * How: Pure helpers over srcDir-relative `/`-separated paths and the frozen shared types.
+ * EXPECTED holds each rule's catalog `spec.expected`, normalized once here: a catalog
+ * text that is a quoted literal (`'…'.`) becomes the text inside the quotes, so
+ * `files/parts-content` is `.html or .css` (REQ-001). Rules whose catalog value is None
+ * are absent and their diagnostics carry `expected: null`.
  *
- * Contract: Entries retain the type reported by the directory listing. Locations are
- * project-root-relative and whole-file anchors are 1:1-1:1. No helper performs I/O.
+ * Contract:
+ * - M-1 (paths): every `path` handled in src/site is srcDir-relative, `/`-separated, has no
+ *   leading `/`, and never contains `.` or `..` segments. `base` is its last segment.
+ * - M-2 (entry type): Entry.type is the type the directory listing reported; it is never
+ *   refined by a later stat (owner decision C, REQ-002).
+ * - M-3 (no I/O, no state): no helper performs I/O or keeps module-level mutable state;
+ *   every build is a full build.
+ * - M-4 (diagnostic shape): `violation` always produces severity `error`; the caller
+ *   passes the catalog stage of the rule (REQ-001).
  */
 
 import type { Diagnostic, EffectiveConfig, Location, Stage } from '../types.ts';
 
+/** One listed, non-ignored entry. `path === base` exactly when it sits directly in srcDir. */
 export type Entry = {
   path: string;
   base: string;
@@ -27,22 +39,52 @@ export const EXPECTED = {
   'files/route-conflict': 'A unique output path outside _kumito.',
 } as const;
 
+/**
+ * Route-group test for one path segment.
+ * Post: true exactly when `segment` matches `/^\(.*\)$/`, so `()` and `(Docs)` are groups
+ * (their inner part is judged by files/name-chars). Callers decide whether the segment is
+ * under the root `_parts`, where groups have no meaning (REQ-003, REQ-008).
+ */
 export function isGroup(segment: string): boolean {
   throw new Error('Not implemented');
 }
 
+/**
+ * Pre: `path` satisfies M-1.
+ * Post: true exactly when `path` is strictly below the folder `_parts` directly in srcDir
+ * (`path.startsWith('_parts/')`). `docs/_parts/x.html` and the folder `_parts` itself
+ * give false (OQ-7).
+ */
 export function underRootParts(path: string): boolean {
   throw new Error('Not implemented');
 }
 
+/**
+ * Post: splits `base` at its last `.`. Without a `.`, `{ name: base, ext: '' }`; with one,
+ * `name` is the text before it and `ext` the text after it, possibly empty (`con.` gives
+ * `{ name: 'con', ext: '' }`, `.mjs` gives `{ name: '', ext: 'mjs' }`). Case is kept.
+ * Callers that must tell "no dot" from "empty extension" test `base.includes('.')`.
+ */
 export function splitName(base: string): { name: string; ext: string } {
   throw new Error('Not implemented');
 }
 
+/**
+ * Whole-file anchor (REQ-016).
+ * Pre: `rel` satisfies M-1.
+ * Post: `{ file: config.srcDir + '/' + rel, start: 1:1, end: 1:1 }`; a fresh object.
+ */
 export function fileLoc(config: EffectiveConfig, rel: string): Location {
   throw new Error('Not implemented');
 }
 
+/**
+ * Builds one rule diagnostic (M-4).
+ * Pre: `ruleId` is one of the 13 U2 rule IDs and `stage` its catalog stage; `message` is
+ * one line; `expected` is `EXPECTED[ruleId]` or null when the catalog says None.
+ * Post: severity `error`; every argument copied as given; `locations` kept in the given
+ * order (the order is part of the files/route-conflict contract).
+ */
 export function violation(
   ruleId: string,
   stage: Stage,

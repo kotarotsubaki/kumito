@@ -1,23 +1,54 @@
 /*
- * Why: Site resolution needs a deterministic view of srcDir without following links
- * (SPEC-13, REQ-002, REQ-017, REQ-018).
+ * Why: Site resolution needs one deterministic view of srcDir that never follows a link
+ * and reads each regular file exactly once (SPEC-13, REQ-002, REQ-017, REQ-018).
  *
- * How: The walk will list directories sequentially, retain listing entry types and read
- * each regular file once. Runtime failures are returned as diagnostics.
+ * How: Sequential depth-first listing with `readdir(dir, { withFileTypes: true })`,
+ * entries in compareCodePoints order of name. The Dirent's own type decides: link ->
+ * recorded, never followed or read; folder -> recursed; regular file -> one `readFile`;
+ * anything else (FIFO, socket, device) -> an io-error, never opened (OQ-6). `readdir` and
+ * `readFile` are named imports of `node:fs/promises` called at run time, so tests can
+ * replace them through `syncBuiltinESMExports()`; there is no injection parameter.
  *
- * Contract: Ignored entries are absent, links are never followed, and results use
- * srcDir-relative `/`-separated paths. The walk writes nothing and installs no handler.
+ * Contract:
+ * - W-1 (root): the walk starts at `join(projectRoot, ...srcDir.split('/'))`.
+ * - W-2 (ignored): a name for which `isIgnoredPath` holds is skipped before its type is
+ *   looked at; an ignored folder is never listed and an ignored file never read.
+ * - W-3 (links, owner decision C): the type comes from the listing only, never from a
+ *   following stat. A path that another process replaces with a link after the listing
+ *   is outside #4's guarantee: no second lstat, no O_NOFOLLOW, no identity check. A read
+ *   that then fails is an ordinary W-5 fault.
+ * - W-4 (read once): every regular file is read by exactly one `readFile` call; folders,
+ *   links, special and ignored entries are never read (REQ-017).
+ * - W-5 (faults): an error from `readdir` or `readFile` whose `code` matches
+ *   `/^E[A-Z0-9]+$/` is recorded as `ioError('I/O fault: cannot read <rel>: <code>')`
+ *   (`<rel>` escaped, `.` for the root) and the walk continues with the next entry, so
+ *   every fault of the run is collected. Any other error is rethrown to the entry.
+ * - W-6 (side effects): reads only; writes nothing to the file system, stdout or stderr,
+ *   installs no handler and keeps no state between calls.
  */
 
 import type { Diagnostic, EffectiveConfig } from '../types.ts';
 import type { Entry } from './model.ts';
 
+/**
+ * `entries` lists every non-ignored file, folder and link (M-1 paths) in walk order;
+ * `files` holds the regular files with the bytes of their single read, in walk order
+ * (the entry re-sorts by full path, because walk order puts `a/z.html` before
+ * `a-b.html`); `faults` holds the W-5 and special-entry io-errors.
+ */
 export type WalkResult = {
   entries: Entry[];
   files: { path: string; bytes: Uint8Array }[];
   faults: Diagnostic[];
 };
 
+/**
+ * Pre: `config` comes from a successful loadConfig.
+ * Post: W-1 to W-6. When `faults` is empty, `files` is exactly the regular files of
+ * `entries`. When it is not, `entries` and `files` are partial and must not be judged.
+ * Failure: resolves for every errno-coded failure (W-5); rejects only with a non-errno
+ * error, which the entry turns into kumito/internal.
+ */
 export async function walk(config: EffectiveConfig): Promise<WalkResult> {
   throw new Error('Not implemented');
 }
