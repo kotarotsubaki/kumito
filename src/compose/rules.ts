@@ -71,12 +71,13 @@ function validPageMeta(element: Element): boolean {
 }
 
 function fileDiagnostics(locate: Locator, file: SourceFile): Diagnostic[] {
-  if (file.text === null) return [];
+  const text = file.text;
+  if (text === null) return [];
   const rootOuter = file.kind === 'layout' && file.path === 'layout.html';
   const groupOuterCandidate = file.kind === 'layout' && isGroup(parentFolder(file.path).split('/').pop() ?? '');
-  let parsed = parseHtml(file.text, rootOuter || groupOuterCandidate ? 'document' : 'fragment');
+  let parsed = parseHtml(text, rootOuter || groupOuterCandidate ? 'document' : 'fragment');
   let outer = rootOuter || (groupOuterCandidate && parsed.records.some((r) => r.name === 'html'));
-  if (groupOuterCandidate && !outer) parsed = parseHtml(file.text, 'fragment');
+  if (groupOuterCandidate && !outer) parsed = parseHtml(text, 'fragment');
   outer = file.kind === 'layout' && outer;
   const tree = parsed.tree;
   const all = elements(tree);
@@ -100,7 +101,8 @@ function fileDiagnostics(locate: Locator, file: SourceFile): Diagnostic[] {
 
   if (file.kind === 'page' || file.kind === 'error-page' || file.kind === 'part') {
     for (const record of parsed.records) {
-      const position = locate.source(file, record.start, record.end);
+      // An unterminated EOF doctype can end one past the text; sourcePosition used to clamp it.
+      const position = locate.source(file, record.start, Math.min(record.end, text.length));
       const name = record.name === '#doctype' ? 'doctype' : record.name;
       diagnostics.push(diagnostic('core/page-document', [position], `Document construct is not allowed in a fragment: ${name}`));
     }
