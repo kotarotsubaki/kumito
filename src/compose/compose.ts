@@ -12,7 +12,7 @@
 
 import { serialize } from 'parse5';
 import { escapeArg } from '../config/diagnostics.ts';
-import type { Diagnostic, EffectiveConfig, Location, Origin, SiteModel, SourceFile } from '../types.ts';
+import type { Diagnostic, Location, Origin, SiteModel, SourceFile } from '../types.ts';
 import { violation } from '../site/model.ts';
 import { originSpans } from './origins.ts';
 import {
@@ -20,7 +20,7 @@ import {
   elementLocation, elements, insertBefore, isElement, isText, metaKey,
   nodeLocation, parseHtml, replaceChildren, textContent, titleString, walk,
   type Attribute, type ChildNode, type Document, type Element, type Fragment, type Node,
-  type ParentNode, type TextNode,
+  type Locator, type ParentNode, type TextNode,
 } from './parse.ts';
 import { headRegion } from './rules.ts';
 import type { Composition } from './index.ts';
@@ -41,12 +41,12 @@ function encodedCall(location: Location): string {
   return JSON.stringify([location.file, location.start.line, location.start.column, location.end.line, location.end.column]);
 }
 
-function makeInfo(config: EffectiveConfig, file: SourceFile, node: Node, calls: Location[], stack: string[]): NodeInfo {
+function makeInfo(locate: Locator, file: SourceFile, node: Node, calls: Location[], stack: string[]): NodeInfo {
   const attrs = new Map<Attribute, Location>();
-  if (isElement(node)) for (const attribute of node.attrs) attrs.set(attribute, attributeLocation(config, file, node, attribute));
+  if (isElement(node)) for (const attribute of node.attrs) attrs.set(attribute, attributeLocation(locate, file, node, attribute));
   return {
     file,
-    location: nodeLocation(config, file, node),
+    location: nodeLocation(locate, file, node),
     calls: [...calls],
     stack: [...stack],
     attrs,
@@ -95,7 +95,7 @@ function mergeTextNodes(root: Node, info: Map<Node, NodeInfo>): void {
 type LayoutInput = { file: SourceFile; tree: Document | Fragment; slots: Element[] };
 
 function composeOne(
-  config: EffectiveConfig,
+  locate: Locator,
   source: SourceFile,
   site: SiteModel,
   report: (diagnostic: Diagnostic) => void,
@@ -106,7 +106,7 @@ function composeOne(
   const info = new Map<Node, NodeInfo>();
   const parseFile = (file: SourceFile, mode: 'document' | 'fragment', calls: Location[], stack: string[]): Document | Fragment => {
     const parsed = parseHtml(file.text as string, mode);
-    walk(parsed.tree, (node) => info.set(node, makeInfo(config, file, node, calls, stack)));
+    walk(parsed.tree, (node) => info.set(node, makeInfo(locate, file, node, calls, stack)));
     return parsed.tree;
   };
 
@@ -156,7 +156,7 @@ function composeOne(
       const src = sourceAttribute?.value;
       const part = src === undefined ? undefined : byPath.get(`_parts/${src}.html`);
       const invalid = src === undefined || !PART_NAME.test(src) || part === undefined || part.kind !== 'part';
-      const locations = [elementLocation(config, current.file, node), ...[...current.calls].reverse()];
+      const locations = [elementLocation(locate, current.file, node), ...[...current.calls].reverse()];
       if (src === undefined) {
         defaultTreeAdapter.detachNode(node);
         return;
@@ -177,7 +177,7 @@ function composeOne(
         impossible = true;
         return;
       }
-      const call = elementLocation(config, current.file, node);
+      const call = elementLocation(locate, current.file, node);
       const partTree = parseFile(part, 'fragment', [...current.calls, call], [...current.stack, src]) as Fragment;
       if (!parts.includes(part.path)) parts.push(part.path);
       const inserted = [...partTree.childNodes];
@@ -254,7 +254,7 @@ function composeOne(
     origins.push(nodeOrigin(current));
     if (isElement(node)) {
       for (const attribute of node.attrs) {
-        const location = current.attrs.get(attribute) ?? attributeLocation(config, current.file, node, attribute);
+        const location = current.attrs.get(attribute) ?? attributeLocation(locate, current.file, node, attribute);
         origins.push({ ...location, includeChain: includeChain(current) });
       }
     }
@@ -273,7 +273,7 @@ function composeOne(
   return { page, source, document, layouts, parts, title, spans, sources, textParts };
 }
 
-export function composePages(config: EffectiveConfig, site: SiteModel): { compositions: Composition[]; diagnostics: Diagnostic[] } {
+export function composePages(locate: Locator, site: SiteModel): { compositions: Composition[]; diagnostics: Diagnostic[] } {
   const compositions: Composition[] = [];
   const diagnostics: Diagnostic[] = [];
   const seen = new Set<string>();
@@ -285,7 +285,7 @@ export function composePages(config: EffectiveConfig, site: SiteModel): { compos
   };
   for (const source of site.files) {
     if (source.kind !== 'page' && source.kind !== 'error-page') continue;
-    const composition = composeOne(config, source, site, report);
+    const composition = composeOne(locate, source, site, report);
     if (composition !== null) compositions.push(composition);
   }
   return { compositions, diagnostics };

@@ -158,7 +158,18 @@ export type Locator = {
 
 /** Pre: `config` from a successful loadConfig. Post: a fresh locator with an empty index map (L-1, L-2). Never throws. */
 export function createLocator(config: EffectiveConfig, positions = positionsOf): Locator {
-  throw new Error('createLocator is not implemented');
+  const converters = new Map<SourceFile, ReturnType<typeof positionsOf>>();
+  return {
+    config,
+    source(file, start, end) {
+      let position = converters.get(file);
+      if (position === undefined) {
+        position = positions(file.text ?? '');
+        converters.set(file, position);
+      }
+      return { file: `${config.srcDir}/${file.path}`, start: position(start), end: position(end) };
+    },
+  };
 }
 
 /*
@@ -167,41 +178,34 @@ export function createLocator(config: EffectiveConfig, positions = positionsOf):
  * span is used and which fallback applies is unchanged: a node without a span falls back
  * to `fileLoc(locate.config, file.path)` (an attribute without a span to its element);
  * a span goes through `locate.source` (L-3). No helper builds a line index itself.
- * `sourceLocation` below rebuilds the index on every call; it is replaced by
- * `Locator.source` and removed.
  */
-export function sourceLocation(config: EffectiveConfig, file: SourceFile, start: number, end: number): Location {
-  const position = positionsOf(file.text ?? '');
-  return { file: `${config.srcDir}/${file.path}`, start: position(start), end: position(end) };
-}
-
-export function elementLocation(config: EffectiveConfig, file: SourceFile, element: Element): Location {
+export function elementLocation(locate: Locator, file: SourceFile, element: Element): Location {
   const span = element.sourceCodeLocation?.startTag;
   return span === undefined || span === null
-    ? fileLoc(config, file.path)
-    : sourceLocation(config, file, span.startOffset, span.endOffset);
+    ? fileLoc(locate.config, file.path)
+    : locate.source(file, span.startOffset, span.endOffset);
 }
 
-export function attributeLocation(config: EffectiveConfig, file: SourceFile, element: Element, attribute: Attribute): Location {
+export function attributeLocation(locate: Locator, file: SourceFile, element: Element, attribute: Attribute): Location {
   const key = attribute.prefix === undefined ? attribute.name : `${attribute.prefix}:${attribute.name}`;
   const locations = element.sourceCodeLocation?.attrs;
   const span = locations?.[key] ?? locations?.[attribute.name];
   return span === undefined || span === null
-    ? elementLocation(config, file, element)
-    : sourceLocation(config, file, span.startOffset, span.endOffset);
+    ? elementLocation(locate, file, element)
+    : locate.source(file, span.startOffset, span.endOffset);
 }
 
-export function textLocation(config: EffectiveConfig, file: SourceFile, text: TextNode): Location {
+export function textLocation(locate: Locator, file: SourceFile, text: TextNode): Location {
   const span = text.sourceCodeLocation;
   return span === undefined || span === null
-    ? fileLoc(config, file.path)
-    : sourceLocation(config, file, span.startOffset, span.endOffset);
+    ? fileLoc(locate.config, file.path)
+    : locate.source(file, span.startOffset, span.endOffset);
 }
 
-export function nodeLocation(config: EffectiveConfig, file: SourceFile, node: Node): Location {
-  if (isElement(node)) return elementLocation(config, file, node);
-  if (node.nodeName === '#text') return textLocation(config, file, node);
-  return fileLoc(config, file.path);
+export function nodeLocation(locate: Locator, file: SourceFile, node: Node): Location {
+  if (isElement(node)) return elementLocation(locate, file, node);
+  if (node.nodeName === '#text') return textLocation(locate, file, node);
+  return fileLoc(locate.config, file.path);
 }
 
 export function replaceChildren(parent: ParentNode, nodes: ChildNode[]): void {

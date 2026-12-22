@@ -10,12 +10,12 @@
  */
 
 import { escapeArg } from '../config/diagnostics.ts';
-import type { Diagnostic, EffectiveConfig, Location, SiteModel, SourceFile } from '../types.ts';
+import type { Diagnostic, Location, SiteModel, SourceFile } from '../types.ts';
 import { fileLoc, isGroup, violation } from '../site/model.ts';
 import {
   ASCII_ONLY_WS, HTML_NS, asciiLower, attr, childNodes, elementLocation, elements, hasAttr,
   isElement, isText, metaKey, parseHtml, textContent, titleString, walk,
-  type Element, type Fragment, type Node,
+  type Element, type Fragment, type Locator, type Node,
 } from './parse.ts';
 
 export function headRegion(fragment: Fragment): { nodes: Set<Node>; titles: Element[]; metas: Element[] } {
@@ -70,7 +70,7 @@ function validPageMeta(element: Element): boolean {
   return property !== undefined && name === undefined && ['og:title', 'og:description', 'og:image', 'og:type'].includes(property.value);
 }
 
-function fileDiagnostics(config: EffectiveConfig, file: SourceFile): Diagnostic[] {
+function fileDiagnostics(locate: Locator, file: SourceFile): Diagnostic[] {
   if (file.text === null) return [];
   const rootOuter = file.kind === 'layout' && file.path === 'layout.html';
   const groupOuterCandidate = file.kind === 'layout' && isGroup(parentFolder(file.path).split('/').pop() ?? '');
@@ -80,8 +80,8 @@ function fileDiagnostics(config: EffectiveConfig, file: SourceFile): Diagnostic[
   outer = file.kind === 'layout' && outer;
   const tree = parsed.tree;
   const all = elements(tree);
-  const at = (element: Element): Location => elementLocation(config, file, element);
-  const whole = (): Location => fileLoc(config, file.path);
+  const at = (element: Element): Location => elementLocation(locate, file, element);
+  const whole = (): Location => fileLoc(locate.config, file.path);
   const diagnostics: Diagnostic[] = [];
 
   for (const element of all) {
@@ -100,7 +100,7 @@ function fileDiagnostics(config: EffectiveConfig, file: SourceFile): Diagnostic[
 
   if (file.kind === 'page' || file.kind === 'error-page' || file.kind === 'part') {
     for (const record of parsed.records) {
-      const position = sourcePosition(config, file, record.start, record.end);
+      const position = locate.source(file, record.start, record.end);
       const name = record.name === '#doctype' ? 'doctype' : record.name;
       diagnostics.push(diagnostic('core/page-document', [position], `Document construct is not allowed in a fragment: ${name}`));
     }
@@ -166,23 +166,9 @@ function fileDiagnostics(config: EffectiveConfig, file: SourceFile): Diagnostic[
   return diagnostics;
 }
 
-// Rescans the prefix for every record; replaced by the call's Locator.source and removed
-// (issue #41, REQ-002). parse5 token offsets never split a surrogate pair, so the
-// Locator gives the same positions.
-function sourcePosition(config: EffectiveConfig, file: SourceFile, start: number, end: number): Location {
-  const text = file.text ?? '';
-  const before = text.slice(0, start);
-  const finish = text.slice(0, end);
-  const point = (prefix: string) => {
-    const lineStart = prefix.lastIndexOf('\n') + 1;
-    return { line: prefix.split('\n').length, column: [...prefix.slice(lineStart)].length + 1 };
-  };
-  return { file: `${config.srcDir}/${file.path}`, start: point(before), end: point(finish) };
-}
-
-export function sourceDiagnostics(config: EffectiveConfig, site: SiteModel): Diagnostic[] {
+export function sourceDiagnostics(locate: Locator, site: SiteModel): Diagnostic[] {
   return site.files.filter((f) => f.kind === 'page' || f.kind === 'error-page' || f.kind === 'layout' || f.kind === 'part')
-    .flatMap((file) => fileDiagnostics(config, file));
+    .flatMap((file) => fileDiagnostics(locate, file));
 }
 
 export function layoutSlotCount(root: Node): number {

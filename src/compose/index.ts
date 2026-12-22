@@ -50,7 +50,7 @@ import { escapeArg, internalError } from '../config/diagnostics.ts';
 import type { ComposedPage, Diagnostic, EffectiveConfig, SiteModel, SourceFile } from '../types.ts';
 import { composePages, type TextPart } from './compose.ts';
 import type { OriginSpan } from './origins.ts';
-import type { Node, TextNode } from './parse.ts';
+import { createLocator, type Node, type TextNode } from './parse.ts';
 import { redirectDiagnostics } from './redirects.ts';
 import { sourceDiagnostics } from './rules.ts';
 
@@ -92,8 +92,9 @@ export function composeSite(
   site: SiteModel,
 ): ComposeResult {
   try {
-    const source = sourceDiagnostics(config, site);
-    const composed = composePages(config, site);
+    const locate = createLocator(config);
+    const source = sourceDiagnostics(locate, site);
+    const composed = composePages(locate, site);
     const redirects = redirectDiagnostics(config, configFileName, site);
     return {
       pages: composed.compositions.map((composition) => composition.page),
