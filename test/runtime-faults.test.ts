@@ -554,25 +554,52 @@ describe('#27: unexpected() writes the details of the exception to stderr before
    */
   test('a failure inside the writer of the detail line never turns into a hang or an exit 0 or 1 (S1-2)', async (t) => {
     const make = (setup: string): string => `
-export function runSession() {
+import { appendFileSync } from 'node:fs';
+import { join } from 'node:path';
+export function runSession(command, config) {
   ${setup}
   setImmediate(() => { throw new Error('boom'); });
   return new Promise(() => { setInterval(() => {}, 1000); });
 }`;
-    const variants: [string, string][] = [
-      ['stdout.write throws', `process.stdout.write = () => { throw new Error('inject stdout'); };`],
-      ['stderr.write throws', `process.stderr.write = () => { throw new Error('inject stderr'); };`],
-      ['both throw', `process.stdout.write = () => { throw new Error('a'); }; process.stderr.write = () => { throw new Error('b'); };`],
-      ['the stdout accessor throws', `Object.defineProperty(process, 'stdout', { configurable: true, get() { throw new Error('inject getter'); } });`],
-      ['the stderr accessor throws', `Object.defineProperty(process, 'stderr', { configurable: true, get() { throw new Error('inject getter'); } });`],
+    // `writeLine` writes through `Writable.prototype.write.call(process.stderr, ...)`, so a
+    // replaced `process.stderr.write` is never reached (issue #34). Only the stream boundary
+    // `_write` (or `_writev` for buffered chunks) is; each chunk that reaches it is appended to a
+    // marker file through `node:fs`, independent of stderr, before the write fails with EIO.
+    const STDERR_FAILS = `
+  const record = (text) => appendFileSync(join(config.projectRoot, 'stderr-injected'), text);
+  const fail = (callback) => callback(Object.assign(new Error('inject stderr'), { code: 'EIO' }));
+  process.stderr._write = (chunk, encoding, callback) => { record(String(chunk)); fail(callback); };
+  process.stderr._writev = (chunks, callback) => { record(chunks.map((c) => String(c.chunk)).join('')); fail(callback); };`;
+    const STDOUT_THROWS = `process.stdout.write = () => { throw new Error('inject stdout'); };`;
+    const DETAIL_LINE = 'kumito: error kumito/internal unexpected exception: "boom"\n';
+    type Expect = { stderrMarker: boolean; report: boolean };
+    const variants: [string, string, Expect][] = [
+      ['stdout.write throws', STDOUT_THROWS, { stderrMarker: false, report: false }],
+      ['stderr fails at _write', STDERR_FAILS, { stderrMarker: true, report: true }],
+      ['stdout throws and stderr fails at _write', `${STDOUT_THROWS}\n${STDERR_FAILS}`, { stderrMarker: true, report: false }],
+      ['the stdout accessor throws', `Object.defineProperty(process, 'stdout', { configurable: true, get() { throw new Error('inject getter'); } });`, { stderrMarker: false, report: false }],
+      ['the stderr accessor throws', `Object.defineProperty(process, 'stderr', { configurable: true, get() { throw new Error('inject getter'); } });`, { stderrMarker: false, report: false }],
     ];
-    for (const [name, setup] of variants) {
+    for (const [name, setup, expect] of variants) {
       const layout = sourceLayout(t, { session: make(setup) });
+      const dir = scratchProject(t, minimalProject());
       const started = performance.now();
-      const r = await runCli(layout.cli, ['check', '--format', 'json'], { cwd: scratchProject(t, minimalProject()), timeoutMs: SETTLE_MS });
-      assert.equal(r.timedOut, false, name);
+      const r = await runCli(layout.cli, ['check', '--format', 'json'], { cwd: dir, timeoutMs: SETTLE_MS });
+      const elapsed = performance.now() - started;
+      assert.equal(r.timedOut, false, `${name}: the CLI ends by itself`);
       assert.equal(r.code, 2, `${name}: ${r.stdout}${r.stderr}`);
-      check(performance.now() - started < BOUND_MS, () => `${name}: took ${Math.round(performance.now() - started)} ms`);
+      check(elapsed < BOUND_MS, () => `${name}: took ${Math.round(elapsed)} ms`);
+      if (expect.stderrMarker) {
+        const marker = join(dir, 'stderr-injected');
+        assert.equal(existsSync(marker), true, `${name}: the injected stderr failure was reached`);
+        const recorded = readFileSync(marker, 'utf8');
+        check(recorded.includes(DETAIL_LINE), () => `${name}: the detail line reached the injected stderr failure: ${summarize(recorded)}`);
+      }
+      if (expect.report) {
+        const report = parseReport(r.stdout);
+        assert.equal(report.result, 'error', `${name}: one complete JSON error report`);
+        assert.deepEqual(report.diagnostics.map((d: any) => d.ruleId), ['kumito/internal'], `${name}: ${summarize(r.stdout)}`);
+      }
     }
   });
 
