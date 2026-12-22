@@ -523,6 +523,35 @@ describe('#27: unexpected() writes the details of the exception to stderr before
     assert.equal(parseReport(r.stdout).result, 'error');
   });
 
+  /*
+   * S1-2: proves the "a failure to write that line never delays the exit" clause of
+   * `unexpected()` in src/cli.ts (#27) for the unexpected-exception detail line.
+   *
+   * Why (issue #34): `writeLine` -> `writeText` writes through
+   * `Writable.prototype.write.call(process.stderr, ...)`, so a child that only replaces
+   * `process.stderr.write` is never reached and the test passed without exercising the
+   * failure. The stderr failure must be injected at the stream boundary that path does reach:
+   * `process.stderr._write` (and `_writev`, so a buffered/corked write cannot skip it).
+   *
+   * How: each variant runs the CLI with a session that installs its injection, throws `boom`
+   * from `setImmediate` and never resolves, so the exception owns the one report. The stderr
+   * injection appends every chunk it receives to `<projectRoot>/stderr-injected` through
+   * `node:fs` (a marker independent of stderr), then fails the write with an `EIO` error.
+   *
+   * Contract checked, per variant:
+   * - Precondition: production code is unchanged (tests-only change); the session never
+   *   settles, so the exit can only come from the fault path.
+   * - Postcondition (all variants): the CLI exits by itself within SETTLE_MS (`timedOut` is
+   *   false), elapsed < BOUND_MS, and the exit code is 2 (never 0 or 1, never a hang).
+   * - Postcondition (stderr `_write` variants): the marker exists and contains the exact
+   *   detail line `kumito: error kumito/internal unexpected exception: "boom"\n`, which proves
+   *   the injected failure was reached for that line and not for some other write.
+   * - Postcondition (stderr-only variant, stdout writable): stdout is exactly one complete JSON
+   *   error report whose only diagnostic is `kumito/internal`.
+   * - Invariant: variants where stdout is unavailable (write throws, accessor throws, or
+   *   together with the stderr failure) stay covered and assert only exit/timing (+ marker).
+   * - Not asserted: whether the marker holds only the detail line (requirements OQ-4).
+   */
   test('a failure inside the writer of the detail line never turns into a hang or an exit 0 or 1 (S1-2)', async (t) => {
     const make = (setup: string): string => `
 export function runSession() {
