@@ -9,6 +9,10 @@
  * (2) compose.ts composes each page and error page in `site.files` order (composed stage,
  * deduplicated across pages); (3) redirects.ts judges `config.redirects` (site stage).
  * Nothing is cached between calls; every call parses every file afresh.
+ * Before (1), the call creates one source Locator (parse.ts L-1..L-5) and passes it to
+ * (1) and (2), so each source file's line-start index is built at most once per call and
+ * discarded when the call returns or throws (issue #41). It is a local of the call, not
+ * module state, so E-5 holds; a RangeError from it is caught by the same E-4 boundary.
  *
  * Contract:
  * - E-1 (pre): `config` comes from a successful loadConfig, `configFileName` is the
@@ -46,7 +50,7 @@ import { escapeArg, internalError } from '../config/diagnostics.ts';
 import type { ComposedPage, Diagnostic, EffectiveConfig, SiteModel, SourceFile } from '../types.ts';
 import { composePages, type TextPart } from './compose.ts';
 import type { OriginSpan } from './origins.ts';
-import type { Node, TextNode } from './parse.ts';
+import { createLocator, type Node, type TextNode } from './parse.ts';
 import { redirectDiagnostics } from './redirects.ts';
 import { sourceDiagnostics } from './rules.ts';
 
@@ -88,8 +92,9 @@ export function composeSite(
   site: SiteModel,
 ): ComposeResult {
   try {
-    const source = sourceDiagnostics(config, site);
-    const composed = composePages(config, site);
+    const locate = createLocator(config);
+    const source = sourceDiagnostics(locate, site);
+    const composed = composePages(locate, site);
     const redirects = redirectDiagnostics(config, configFileName, site);
     return {
       pages: composed.compositions.map((composition) => composition.page),
