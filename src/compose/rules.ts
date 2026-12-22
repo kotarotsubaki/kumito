@@ -3,6 +3,10 @@
  * How: parse each file in its layout/fragment mode and apply the SPEC-21/22/23/62 checks
  * in a stable rule and tree order.
  * Contract: diagnostics use source anchors, catalog stages and actual/expected values.
+ * Source anchors, including core/page-document token records, come only from the
+ * Locator that composeSite passes in (parse.ts L-3); this module has no line or column
+ * logic of its own (issue #41, REQ-002), so a file indexed here is not indexed again
+ * by composition in the same call.
  */
 
 import { escapeArg } from '../config/diagnostics.ts';
@@ -162,6 +166,9 @@ function fileDiagnostics(config: EffectiveConfig, file: SourceFile): Diagnostic[
   return diagnostics;
 }
 
+// Rescans the prefix for every record; replaced by the call's Locator.source and removed
+// (issue #41, REQ-002). parse5 token offsets never split a surrogate pair, so the
+// Locator gives the same positions.
 function sourcePosition(config: EffectiveConfig, file: SourceFile, start: number, end: number): Location {
   const text = file.text ?? '';
   const before = text.slice(0, start);

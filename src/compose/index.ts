@@ -9,6 +9,10 @@
  * (2) compose.ts composes each page and error page in `site.files` order (composed stage,
  * deduplicated across pages); (3) redirects.ts judges `config.redirects` (site stage).
  * Nothing is cached between calls; every call parses every file afresh.
+ * Before (1), the call creates one source Locator (parse.ts L-1..L-5) and passes it to
+ * (1) and (2), so each source file's line-start index is built at most once per call and
+ * discarded when the call returns or throws (issue #41). It is a local of the call, not
+ * module state, so E-5 holds; a RangeError from it is caught by the same E-4 boundary.
  *
  * Contract:
  * - E-1 (pre): `config` comes from a successful loadConfig, `configFileName` is the

@@ -4,6 +4,10 @@
  * text, then collect origins and serialization spans from that same tree.
  * Contract: invalid includes are diagnosed and removed; missing UTF-8 text or a slotless
  * layout makes only the affected composition impossible.
+ * Every source location (node info, include calls, origins) comes from the Locator that
+ * composeSite passes to composePages; this module never creates a locator or computes a
+ * line position itself, so one call indexes each file at most once across all
+ * compositions (parse.ts L-2, issue #41).
  */
 
 import { serialize } from 'parse5';

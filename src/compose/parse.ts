@@ -3,6 +3,8 @@
  * How: record document tokens while parsing with scripting disabled, then share tree,
  * attribute, text and ASCII helpers.
  * Contract: all locations are source UTF-16 offsets converted to code-point columns.
+ * Every source-span location goes through one per-composeSite `Locator` (issue #41), so
+ * a file's line-start index is built once per call, not once per located node.
  */
 
 import { Parser, defaultTreeAdapter, html, type DefaultTreeAdapterMap, type Token } from 'parse5';
@@ -117,15 +119,57 @@ export function metaKey(element: Element): string | null {
   return name !== '' ? `name:${asciiLower(name)}` : `property:${property}`;
 }
 
+/*
+ * Why (issue #41): building the line-start index (`positionsOf`, a whole-text scan) for
+ * every located element, attribute and text node made composition quadratic in file size
+ * (an 80 KB page took about 8 s).
+ * How: `createLocator` owns a local Map from SourceFile object to its converter; the first
+ * lookup in a file builds the converter, later lookups reuse it. composeSite creates one
+ * locator per call and passes it to sourceDiagnostics and composePages; it is dropped
+ * with the call's stack frame, on return or throw.
+ *
+ * Contract:
+ * - L-1 (lifetime, E-5): a locator is created only inside one composeSite call and never
+ *   stored in module state, in a SourceFile, in a SiteModel or in a returned value. No
+ *   cache survives the call; the next call starts with an empty map.
+ * - L-2 (at most once): for each SourceFile object, `positions` is called at most once
+ *   per locator, and only on that file's first `source` lookup; a file never looked up
+ *   (for example a layout whose `text` is null) is never indexed. Keys are object
+ *   identity: `site.files` holds one object per path, so a layout or part shared by
+ *   several compositions is indexed once.
+ * - L-3 (value, unchanged output): `source(file, s, e)` deep-equals
+ *   `{ file: `${config.srcDir}/${file.path}`, start: P(s), end: P(e) }` with
+ *   P = positionsOf(file.text ?? ''), i.e. exactly what the uncached code returned
+ *   (SPEC-8, position.ts P-1..P-6: LF-only lines, code-point columns).
+ * - L-4 (failure): an offset outside [0, text.length] throws RangeError (P-5) from
+ *   `source`; the locator does not catch it, so composeSite's E-4 boundary turns it into
+ *   kumito/internal-error. A throw leaves no partial state visible to later calls (L-1).
+ * - L-5 (inputs): `file` and `config` are only read; `file.text` is read once per file
+ *   per locator to build the index, never written.
+ * `positions` is injectable only so tests can count index builds; production code always
+ * uses the default `positionsOf`.
+ */
 export type Locator = {
+  /** The config the locator was created with; location helpers use it for `fileLoc`. */
   config: EffectiveConfig;
+  /** Pre: `start` and `end` are UTF-16 offsets into `file.text ?? ''`. Post: L-3. Failure: L-4. */
   source(file: SourceFile, start: number, end: number): Location;
 };
 
+/** Pre: `config` from a successful loadConfig. Post: a fresh locator with an empty index map (L-1, L-2). Never throws. */
 export function createLocator(config: EffectiveConfig, positions = positionsOf): Locator {
   throw new Error('createLocator is not implemented');
 }
 
+/*
+ * Location helpers for parse5 nodes.
+ * Contract (issue #41): each helper takes the call's Locator instead of a config. Which
+ * span is used and which fallback applies is unchanged: a node without a span falls back
+ * to `fileLoc(locate.config, file.path)` (an attribute without a span to its element);
+ * a span goes through `locate.source` (L-3). No helper builds a line index itself.
+ * `sourceLocation` below rebuilds the index on every call; it is replaced by
+ * `Locator.source` and removed.
+ */
 export function sourceLocation(config: EffectiveConfig, file: SourceFile, start: number, end: number): Location {
   const position = positionsOf(file.text ?? '');
   return { file: `${config.srcDir}/${file.path}`, start: position(start), end: position(end) };
