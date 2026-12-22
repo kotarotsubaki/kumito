@@ -443,6 +443,75 @@ test('T5 (#41): layout and part source rules keep their positions (slot-count, h
   ].map((d) => JSON.stringify(d))));
 });
 
+// C1-1 (#41): parse5 ends an unterminated doctype at EOF one past the text (endOffset = text.length + 1).
+// Every expected value below was recorded from composeSite at 2f4fb28 (before the change).
+
+/** composeSite on the compose-origins fixture with only the in-memory `path` replaced by `text`. */
+async function composeOriginsWith(path: string, text: string): Promise<ComposeResult> {
+  const loaded = await loadAt(ROOT);
+  const site = withFile(loaded.site, path, (original) => ({ ...original, text }));
+  return composeSite(loaded.config, loaded.configName, site);
+}
+
+function doctypeAt(file: string, line: number, column: number, endLine: number, endColumn: number): object {
+  return {
+    ruleId: 'core/page-document', severity: 'error', stage: 'source', message: 'Document construct is not allowed in a fragment: doctype',
+    locations: [{ file, start: { line, column }, end: { line: endLine, column: endColumn } }], actual: null, expected: null, fix: null,
+  };
+}
+
+const EMPTY_HOME = '<!DOCTYPE html><html lang="en"><head>\n<title>Home</title>\n</head>\n<body>\n<header id="top">Site</header>\n\n\n\n\n</body></html>';
+
+test('C1-1 (#41): a page ending in an unterminated `<!DOCTYPE` keeps one page and the doctype diagnostic at 2:1-2:10 (no kumito/internal)', async () => {
+  const text = '<title>Home</title>\n<!DOCTYPE';
+  assert.equal(text.length, 29, 'fixture: parse5 reports endOffset 30 for this doctype');
+  const result = await composeOriginsWith('index.html', text);
+  assert.deepEqual(result.diagnostics, [doctypeAt('src/index.html', 2, 1, 2, 10)]);
+  assert.deepEqual(result.pages.map((p) => [p.page, p.html]), [['index.html', EMPTY_HOME]], 'output bytes unchanged');
+});
+
+test('C1-1 (#41): unterminated EOF doctypes in a page keep their 2f4fb28 positions and output bytes', async () => {
+  const cases: { text: string; diagnostics: object[]; html: string }[] = [
+    { text: '<title>Home</title>\n<!doctype html', diagnostics: [doctypeAt('src/index.html', 2, 1, 2, 15)], html: EMPTY_HOME },
+    { text: '<title>Home</title>\n<!DOCTYPE html PUBLIC "x', diagnostics: [doctypeAt('src/index.html', 2, 1, 2, 25)], html: EMPTY_HOME },
+    {
+      text: '<title>Home</title>\r\n😀<!DOCTYPE', diagnostics: [doctypeAt('src/index.html', 2, 2, 2, 11)],
+      html: '<!DOCTYPE html><html lang="en"><head>\n<title>Home</title>\n</head>\n<body>\n<header id="top">Site</header>\n\n😀\n\n\n</body></html>',
+    },
+    {
+      text: '<title>Home</title>\n<p id="x">Hello</p>\n<!DOCTYPE', diagnostics: [doctypeAt('src/index.html', 3, 1, 3, 10)],
+      html: '<!DOCTYPE html><html lang="en"><head>\n<title>Home</title>\n</head>\n<body>\n<header id="top">Site</header>\n\n<p id="x">Hello</p>\n\n\n\n</body></html>',
+    },
+    {
+      text: '<!DOCTYPE',
+      diagnostics: [doctypeAt('src/index.html', 1, 1, 1, 10), {
+        ruleId: 'core/missing-title', severity: 'error', stage: 'source', message: 'Page has no title',
+        locations: [{ file: 'src/index.html', start: { line: 1, column: 1 }, end: { line: 1, column: 1 } }], actual: null, expected: null, fix: null,
+      }],
+      html: '<!DOCTYPE html><html lang="en"><head>\n<title></title>\n</head>\n<body>\n<header id="top">Site</header>\n\n\n\n</body></html>',
+    },
+  ];
+  for (const c of cases) {
+    const result = await composeOriginsWith('index.html', c.text);
+    assert.deepEqual(result.diagnostics, c.diagnostics, `diagnostics of ${summarize(c.text)}`);
+    assert.deepEqual(result.pages.map((p) => [p.page, p.html]), [['index.html', c.html]], `pages of ${summarize(c.text)}`);
+  }
+});
+
+test('C1-1 (#41): a part ending in an unterminated doctype keeps one page and the doctype diagnostic in the part', async () => {
+  const origins = (extra: string) => '<!DOCTYPE html><html lang="en"><head>\n<title>Origins</title>\n</head>\n<body>\n<header id="top">Site</header>\n\n' +
+    `<main id="top">\n<section class="wrap">\n${extra}\n</section>\n\n</main>\n\n\n\n</body></html>`;
+  const cases: { text: string; diagnostics: object[]; html: string }[] = [
+    { text: '<!DOCTYPE', diagnostics: [doctypeAt('src/_parts/extra.html', 1, 1, 1, 10)], html: origins('') },
+    { text: '<main>Extra</main>\n<!doctype html', diagnostics: [doctypeAt('src/_parts/extra.html', 2, 1, 2, 15)], html: origins('<main>Extra</main>\n') },
+  ];
+  for (const c of cases) {
+    const result = await composeOriginsWith('_parts/extra.html', c.text);
+    assert.deepEqual(result.diagnostics, c.diagnostics, `diagnostics of ${summarize(c.text)}`);
+    assert.deepEqual(result.pages.map((p) => [p.page, p.html]), [['index.html', c.html]], `pages of ${summarize(c.text)}`);
+  }
+});
+
 // ------------------------------------------------------------------ T6 invariants (REQ-001 E-5, REQ-004)
 
 test('T6/S1-4 (#41): a second composeSite call on the same SiteModel builds its index again and gives equal results', async () => {
