@@ -143,7 +143,7 @@ export function metaKey(element: Element): string | null {
  *   (SPEC-8, position.ts P-1..P-6: LF-only lines, code-point columns).
  * - L-4 (failure): an offset outside [0, text.length] throws RangeError (P-5) from
  *   `source`; the locator does not catch it, so composeSite's E-4 boundary turns it into
- *   kumito/internal-error. A throw leaves no partial state visible to later calls (L-1).
+ *   kumito/internal. A throw leaves no partial state visible to later calls (L-1).
  * - L-5 (inputs): `file` and `config` are only read; `file.text` is read once per file
  *   per locator to build the index, never written.
  * `positions` is injectable only so tests can count index builds; production code always
