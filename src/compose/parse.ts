@@ -117,6 +117,15 @@ export function metaKey(element: Element): string | null {
   return name !== '' ? `name:${asciiLower(name)}` : `property:${property}`;
 }
 
+export type Locator = {
+  config: EffectiveConfig;
+  source(file: SourceFile, start: number, end: number): Location;
+};
+
+export function createLocator(config: EffectiveConfig, positions = positionsOf): Locator {
+  throw new Error('createLocator is not implemented');
+}
+
 export function sourceLocation(config: EffectiveConfig, file: SourceFile, start: number, end: number): Location {
   const position = positionsOf(file.text ?? '');
   return { file: `${config.srcDir}/${file.path}`, start: position(start), end: position(end) };
