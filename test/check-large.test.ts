@@ -41,6 +41,14 @@ function assertAll(found: Diagnostic[], ruleId: string, count: number, severity:
   assert.equal(matching, count, ruleId);
 }
 
+/** With the count of assertAll: each `actual` from 0 to MANY - 1 is there exactly once. */
+function assertEveryActual(found: Diagnostic[]): void {
+  const seen = new Set(found.map((d) => d.actual));
+  let missing = 0;
+  for (let i = 0; i < MANY; i += 1) if (!seen.has(String(i))) missing += 1;
+  assert.equal(missing, 0, 'actual values missing from the result');
+}
+
 describe('200,000 comments in one file (REQ-031)', () => {
   for (const [name, path, kind, text] of [
     ['HTML on one line', '_parts/many.html', 'part', '<!--jslint-->'.repeat(MANY)],
@@ -86,6 +94,7 @@ describe('large detector results (REQ-031)', () => {
       const found = await check(await inputOf(project(t)), [detector]);
       assert.equal(found.length, MANY);
       assertAll(found, id, MANY);
+      assertEveryActual(found);
     });
   }
 
@@ -101,6 +110,7 @@ describe('large detector results (REQ-031)', () => {
     const found = await check(await inputOf(project(t)), [detector]);
     assert.equal(found.length, MANY);
     assertAll(found, 'site/orphan-page', MANY);
+    assertEveryActual(found);
   });
 
   test('200,000 upstream diagnostics are all returned', async (t) => {
@@ -110,6 +120,7 @@ describe('large detector results (REQ-031)', () => {
     const found = await check({ ...input, siteDiagnostics: upstream });
     assert.equal(found.length, MANY);
     assertAll(found, 'files/name-chars', MANY);
+    assertEveryActual(found);
   });
 });
 

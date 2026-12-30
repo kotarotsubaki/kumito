@@ -10,10 +10,11 @@ import { join } from 'node:path';
 import { describe, test } from 'node:test';
 import { parseFragment, type ParserError } from 'parse5';
 import type { Detector } from '../src/check/detector.ts';
+import { runChecks } from '../src/check/index.ts';
 import type { SourceFile } from '../src/types.ts';
 import {
   RULES, cssSyntax, extension, finding, idsIn, jsSyntax, ofRule, run, table, textDetector, utf8, wholeFileAt,
-  wholeFiles, composedMatches, textLocation, HTML_KINDS, type Files,
+  wholeFiles, composedMatches, textLocation, HTML_KINDS, inputOf, project, registryOf, type Files,
 } from './helpers/check.ts';
 import { FIXTURES } from './helpers/layout.ts';
 
@@ -393,14 +394,24 @@ describe('files/junk (SPEC-65 (5))', () => {
   };
   const others = [wholeFiles('files/name-length', 'once', extension('bak')), wholeFiles('files/max-size', 'file', extension('bak'))];
 
+  const KEPT = ['files/max-size', 'files/name-chars', 'files/name-length'];
   for (const [name, rules, expected] of [
     ['reported', {}, ['files/junk']],
-    ['allowed', { 'files/junk': { allow: ['x.bak'] } }, ['files/max-size', 'files/name-length']],
-    ['off', { 'files/junk': 'off' }, ['files/max-size', 'files/name-length']],
+    ['allowed', { 'files/junk': { allow: ['x.bak'] } }, KEPT],
+    ['off', { 'files/junk': 'off' }, KEPT],
   ] as const) {
-    test(`a junk file that is ${name}`, async (t) => {
-      const found = await run(t, { files: { 'x.bak': 'x' }, config: { rules }, detectors: [junk, ...others] });
+    test(`a junk file that is ${name}, upstream findings included`, async (t) => {
+      const input = await inputOf(project(t, { 'x.bak': 'x', 'control.txt': 'x' }, { rules }));
+      // The resolver does not name-check junk files, so the upstream finding is injected.
+      const upstream = ['src/x.bak', 'src/control.txt'].map((file) =>
+        finding('files/name-chars', [{ file, start: { line: 1, column: 1 }, end: { line: 1, column: 1 } }]),
+      );
+      const found = await runChecks(
+        { ...input, siteDiagnostics: [...input.siteDiagnostics, ...upstream] },
+        { registry: registryOf([junk, ...others]) },
+      );
       assert.deepEqual(idsIn(found, 'src/x.bak'), expected);
+      assert.deepEqual(idsIn(found, 'src/control.txt'), ['files/name-chars']);
     });
   }
 });
