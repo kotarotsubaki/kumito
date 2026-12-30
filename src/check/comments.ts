@@ -102,8 +102,9 @@ function jsRanges(text: string): CommentRange[] | null {
       });
       if (sourceType === 'module' && !tree.body.some((node) => /^(?:Import|Export\w*)Declaration$/.test(node.type))) return null;
       return ranges;
-    } catch {
-      // Try the module grammar after a classic-script failure.
+    } catch (error) {
+      if (!(error instanceof SyntaxError) || error.message.startsWith('Not enough stack space to parse input')) throw error;
+      // Try the module grammar after a classic-script syntax failure.
     }
   }
   return null;

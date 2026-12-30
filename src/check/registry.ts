@@ -94,6 +94,113 @@ function object(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
+function nullableString(value: unknown): boolean {
+  return value === null || typeof value === 'string';
+}
+
+function nonNegativeInteger(value: unknown): boolean {
+  return typeof value === 'number' && Number.isInteger(value) && value >= 0;
+}
+
+function validateSpec(spec: unknown): void {
+  if (!object(spec)) throw new Error('catalog spec is not an object');
+  for (const field of ['targets', 'counting', 'normalization', 'boundary', 'anchor', 'actual', 'expected', 'notes']) {
+    if (!Object.hasOwn(spec, field)) throw new Error(`catalog spec is missing ${field}`);
+  }
+  for (const field of ['targets', 'counting', 'anchor']) {
+    if (typeof spec[field] !== 'string') throw new Error(`catalog spec ${field} is not a string`);
+  }
+  for (const field of ['normalization', 'boundary', 'actual', 'expected']) {
+    if (!nullableString(spec[field])) throw new Error(`catalog spec ${field} is not a string or null`);
+  }
+  if (!Array.isArray(spec.notes) || !spec.notes.every((note) => typeof note === 'string')) {
+    throw new Error('catalog spec notes are not an array of strings');
+  }
+}
+
+function repeatedContent(value: unknown): boolean {
+  return typeof value === 'string' || (object(value) && typeof value.repeat === 'string' &&
+    nonNegativeInteger(value.count) && (value.prefix === undefined || typeof value.prefix === 'string') &&
+    (value.suffix === undefined || typeof value.suffix === 'string'));
+}
+
+function validateExample(example: unknown): void {
+  if (!object(example)) throw new Error('catalog example is not an object');
+  for (const field of ['level', 'file', 'valid', 'note']) {
+    if (!Object.hasOwn(example, field)) throw new Error(`catalog example is missing ${field}`);
+  }
+  if (typeof example.level !== 'string' || !LEVELS.includes(example.level as Level)) throw new Error('invalid catalog example level');
+  if (typeof example.file !== 'string' || typeof example.valid !== 'boolean' || typeof example.note !== 'string') {
+    throw new Error('catalog example file, valid or note has the wrong type');
+  }
+  const hasInput = Object.hasOwn(example, 'input');
+  const hasFiles = Object.hasOwn(example, 'files');
+  if (!hasInput && !hasFiles) throw new Error('catalog example requires input or files');
+  if (hasInput && !repeatedContent(example.input)) throw new Error('invalid catalog example input');
+  if (hasFiles) {
+    if (!object(example.files)) throw new Error('catalog example files is not an object');
+    for (const content of Object.values(example.files)) {
+      if (content !== null && !repeatedContent(content)) throw new Error('invalid catalog example file content');
+    }
+  }
+  for (const field of ['options', 'config']) {
+    if (Object.hasOwn(example, field) && !object(example[field])) throw new Error(`catalog example ${field} is not an object`);
+  }
+  if (Object.hasOwn(example, 'count') && !nonNegativeInteger(example.count)) throw new Error('invalid catalog example count');
+  if (Object.hasOwn(example, 'totalBytes') && !nonNegativeInteger(example.totalBytes)) throw new Error('invalid catalog example totalBytes');
+  if (Object.hasOwn(example, 'filesGenerated')) {
+    const generated = example.filesGenerated;
+    if (!object(generated) || typeof generated.template !== 'string' || !nonNegativeInteger(generated.count) || typeof generated.content !== 'string') {
+      throw new Error('invalid catalog example filesGenerated');
+    }
+  }
+  if (Object.hasOwn(example, 'pad')) {
+    const pad = example.pad;
+    if (!object(pad) || typeof pad.file !== 'string' || typeof pad.token !== 'string' || typeof pad.char !== 'string' || !nonNegativeInteger(pad.bytes)) {
+      throw new Error('invalid catalog example pad');
+    }
+  }
+}
+
+const SCHEMA_TYPES = new Set(['string', 'integer', 'number', 'boolean', 'array', 'object']);
+
+function validateOptionSchema(schema: unknown, root = false): void {
+  if (!object(schema)) throw new Error('catalog option schema is not an object');
+  if (root && (schema.type !== 'object' || schema.additionalProperties !== false)) {
+    throw new Error('catalog optionSchema must be a closed object schema');
+  }
+  if (Object.hasOwn(schema, 'type') && (typeof schema.type !== 'string' || !SCHEMA_TYPES.has(schema.type))) {
+    throw new Error('invalid catalog option schema type');
+  }
+  if (Object.hasOwn(schema, 'additionalProperties') && typeof schema.additionalProperties !== 'boolean') {
+    throw new Error('invalid catalog option schema additionalProperties');
+  }
+  if (Object.hasOwn(schema, 'properties')) {
+    if (!object(schema.properties)) throw new Error('catalog option schema properties is not an object');
+    for (const property of Object.values(schema.properties)) validateOptionSchema(property);
+  }
+  if (Object.hasOwn(schema, 'items')) validateOptionSchema(schema.items);
+  if (Object.hasOwn(schema, 'anyOf')) {
+    if (!Array.isArray(schema.anyOf)) throw new Error('catalog option schema anyOf is not an array');
+    for (const part of schema.anyOf) validateOptionSchema(part);
+  }
+  if (Object.hasOwn(schema, 'enum') && !Array.isArray(schema.enum)) throw new Error('catalog option schema enum is not an array');
+  for (const field of ['minimum', 'maximum']) {
+    if (Object.hasOwn(schema, field) && (typeof schema[field] !== 'number' || !Number.isFinite(schema[field]))) {
+      throw new Error(`catalog option schema ${field} is not a number`);
+    }
+  }
+  for (const field of ['minLength', 'minItems']) {
+    if (Object.hasOwn(schema, field) && !nonNegativeInteger(schema[field])) throw new Error(`invalid catalog option schema ${field}`);
+  }
+  if (Object.hasOwn(schema, 'uniqueItems') && typeof schema.uniqueItems !== 'boolean') throw new Error('invalid catalog option schema uniqueItems');
+  if (Object.hasOwn(schema, 'pattern')) {
+    if (typeof schema.pattern !== 'string') throw new Error('invalid catalog option schema pattern');
+    new RegExp(schema.pattern, 'u');
+  }
+  if (Object.hasOwn(schema, 'description') && typeof schema.description !== 'string') throw new Error('invalid catalog option schema description');
+}
+
 function validateRule(rule: CatalogRule): void {
   if (!object(rule)) throw new Error('catalog rule is not an object');
   for (const field of ['id', 'axis', 'stop', 'stage', 'levels', 'optionSchema', 'summary', 'spec', 'examples']) {
@@ -109,10 +216,11 @@ function validateRule(rule: CatalogRule): void {
     const defaults = rule.levels[level];
     if (defaults !== null && !object(defaults)) throw new Error(`catalog defaults are not an object: ${rule.id} ${level}`);
   }
-  if (!object(rule.optionSchema)) throw new Error(`catalog optionSchema is not an object: ${rule.id}`);
+  validateOptionSchema(rule.optionSchema, true);
   if (typeof rule.summary !== 'string') throw new Error(`catalog summary is not a string: ${rule.id}`);
-  if (!object(rule.spec)) throw new Error(`catalog spec is not an object: ${rule.id}`);
+  validateSpec(rule.spec);
   if (!Array.isArray(rule.examples)) throw new Error(`catalog examples are not an array: ${rule.id}`);
+  for (const example of rule.examples) validateExample(example);
 }
 
 /**
@@ -131,7 +239,7 @@ export function buildRegistry(
   const registry: Registry = new Map();
   const directories = new Map<string, Axis>();
   for (const category of CATEGORIES) {
-    if (!object(catalog[category]) || !Array.isArray(catalog[category].rules)) {
+    if (!object(catalog[category]) || catalog[category].schemaVersion !== 1 || catalog[category].category !== category || !Array.isArray(catalog[category].rules)) {
       throw new Error(`catalog category is malformed: ${category}`);
     }
     for (const rule of catalog[category].rules) {

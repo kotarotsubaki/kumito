@@ -88,7 +88,7 @@ export function scanDisableFile(
       targetText: targetText as string,
       rules,
       reason,
-      hash: approvalHash(comment.raw, targetText as string),
+      hash: approvalHash(comment.raw, targetText as string, (targetIndex as number) < lines.length - 1),
     });
   }
   return result;

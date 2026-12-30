@@ -46,11 +46,13 @@ export type ValidDisable = ScannedComment & {
 /**
  * Pre: `raw` is the comment from opening to closing delimiter.
  * Post: `sha256:` + lowercase hex SHA-256 of the UTF-8 of `raw + '\n' + targetLine`, with
- * trailing CR/LF of `targetLine` removed (CRLF and LF sources hash equally); indentation
- * and trailing spaces count. Pure.
+ * its line terminator removed (CRLF and LF sources hash equally); indentation, trailing
+ * spaces and any CR that is content count. `hasFinalLf` tells a caller using split('\n')
+ * whether the source line had an LF; direct two-argument calls retain terminator trimming.
  */
-export function approvalHash(raw: string, targetLine: string): string {
-  const input = `${raw}\n${targetLine.replace(/[\r\n]+$/, '')}`;
+export function approvalHash(raw: string, targetLine: string, hasFinalLf = true): string {
+  const withoutLf = hasFinalLf ? targetLine.replace(/\n$/, '') : targetLine;
+  const input = `${raw}\n${hasFinalLf ? withoutLf.replace(/\r$/, '') : withoutLf}`;
   return `sha256:${createHash('sha256').update(input, 'utf8').digest('hex')}`;
 }
 
