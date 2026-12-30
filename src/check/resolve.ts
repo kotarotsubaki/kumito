@@ -22,38 +22,237 @@
  *   defaults of the level; fails the fragment; a `pattern`/`extraPatterns` entry that
  *   does not compile. `lang`: html/lang resolves to strict and `lang` is null.
  *   `approvals[i].rule`: not a registered class C rule. Order: rule keys by code point,
- *   `lang`, approvals by index. One defect never hides another: an option that is unknown
- *   or fails its fragment is reported even when the resolved level is off, next to the
- *   defect for that level (only "not in the defaults of the level" is not repeated per
- *   option there, because the level defect already says it).
+ *   `lang`, approvals by index. One defect never hides another.
  * - V-3 (purity): no I/O, no mutation, only own keys of `config.rules` are read (so
  *   `constructor` and `__proto__` are unknown IDs); equal inputs give equal results; no
  *   throw for any successfully loaded config.
  */
 
-import type { Diagnostic, EffectiveConfig, ResolvedRule } from '../types.ts';
-import type { Loaded, Registry } from './registry.ts';
+import type { Axis, Diagnostic, EffectiveConfig, Level, Options, Preset, ResolvedRule } from '../types.ts';
+import { compareCodePoints, configInvalid } from '../config/diagnostics.ts';
+import type { Loaded, Registry, RegistryEntry } from './registry.ts';
 
-/** Both views of one evaluation; `resolved` is complete even when `defects` is not empty. */
 export type Evaluation = {
   resolved: ReadonlyMap<string, ResolvedRule>;
   defects: Diagnostic[];
 };
 
+const LEVELS: Level[] = ['relaxed', 'standard', 'strict'];
+const PRESETS: Record<Preset, Record<Axis, Level>> = {
+  'internal-docs': { html: 'standard', a11y: 'relaxed', seo: 'relaxed', css: 'standard', js: 'standard', files: 'strict', site: 'standard' },
+  'public-docs': { html: 'standard', a11y: 'standard', seo: 'standard', css: 'standard', js: 'standard', files: 'strict', site: 'standard' },
+  relaxed: { html: 'relaxed', a11y: 'relaxed', seo: 'relaxed', css: 'relaxed', js: 'relaxed', files: 'relaxed', site: 'relaxed' },
+  strict: { html: 'strict', a11y: 'strict', seo: 'strict', css: 'strict', js: 'strict', files: 'strict', site: 'strict' },
+};
+
+function object(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function level(value: unknown): value is Level {
+  return typeof value === 'string' && LEVELS.includes(value as Level);
+}
+
+function axisLevel(config: EffectiveConfig, entry: RegistryEntry): Level {
+  const axis = entry.def.axis;
+  return axis === null ? 'standard' : (config.levels[axis] ?? PRESETS[config.preset][axis]);
+}
+
+function validType(value: unknown, type: unknown): boolean {
+  switch (type) {
+    case undefined: return true;
+    case 'string': return typeof value === 'string';
+    case 'integer': return typeof value === 'number' && Number.isInteger(value) && Number.isFinite(value);
+    case 'number': return typeof value === 'number' && Number.isFinite(value);
+    case 'boolean': return typeof value === 'boolean';
+    case 'array': return Array.isArray(value);
+    case 'object': return object(value);
+    default: return false;
+  }
+}
+
+/** Interpret only the JSON Schema keywords present in the pinned catalog. */
+function validSchema(value: unknown, schema: Record<string, unknown>): boolean {
+  if (!validType(value, schema.type)) return false;
+  if (Array.isArray(schema.enum) && !schema.enum.some((choice) => choice === value)) return false;
+  if (Array.isArray(schema.anyOf) && !schema.anyOf.some((part) => validSchema(value, part as Record<string, unknown>))) return false;
+  if (typeof schema.minLength === 'number' && (typeof value !== 'string' || [...value].length < schema.minLength)) return false;
+  if (typeof schema.minimum === 'number' && (typeof value !== 'number' || value < schema.minimum)) return false;
+  if (typeof schema.maximum === 'number' && (typeof value !== 'number' || value > schema.maximum)) return false;
+  if (typeof schema.pattern === 'string') {
+    if (typeof value !== 'string' || !new RegExp(schema.pattern, 'u').test(value)) return false;
+  }
+  if (Array.isArray(value)) {
+    if (typeof schema.minItems === 'number' && value.length < schema.minItems) return false;
+    if (schema.uniqueItems === true) {
+      const encoded = value.map((item) => JSON.stringify(item));
+      if (new Set(encoded).size !== encoded.length) return false;
+    }
+    if (object(schema.items)) {
+      for (const item of value) if (!validSchema(item, schema.items)) return false;
+    }
+  }
+  if (object(value)) {
+    const properties = object(schema.properties) ? schema.properties : {};
+    if (schema.additionalProperties === false) {
+      for (const key of Object.keys(value)) if (!Object.hasOwn(properties, key)) return false;
+    }
+    for (const [key, child] of Object.entries(properties)) {
+      if (Object.hasOwn(value, key) && object(child) && !validSchema(value[key], child)) return false;
+    }
+  }
+  return true;
+}
+
+function validPatternOption(name: string, value: unknown): boolean {
+  try {
+    if (name === 'pattern' && typeof value === 'string' && value.startsWith('/')) compilePattern(value);
+    if (name === 'extraPatterns' && Array.isArray(value)) {
+      for (const pattern of value) if (typeof pattern === 'string') new RegExp(pattern, 'u');
+    }
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function baseResolved(config: EffectiveConfig, entry: RegistryEntry): ResolvedRule {
+  const selected = axisLevel(config, entry);
+  const defaults = entry.def.defaults[selected];
+  return {
+    def: entry.def,
+    level: defaults === null ? null : selected,
+    options: defaults === null ? {} : structuredClone(defaults),
+  };
+}
+
+function mergeOption(current: unknown, override: unknown): unknown {
+  if (object(current) && object(override)) return { ...structuredClone(current), ...structuredClone(override) };
+  return structuredClone(override);
+}
+
+function configuredResolved(
+  config: EffectiveConfig,
+  entry: RegistryEntry,
+  value: unknown,
+  defects: Diagnostic[],
+): ResolvedRule {
+  const path = `rules[${JSON.stringify(entry.def.id)}]`;
+  let selected = axisLevel(config, entry);
+  let specified = true;
+  let optionsValue: Record<string, unknown> | undefined;
+  let validateOptions = true;
+
+  if (value === 'off') {
+    return { def: entry.def, level: null, options: {} };
+  } else if (level(value)) {
+    selected = value;
+  } else if (object(value)) {
+    optionsValue = value;
+    if (Object.hasOwn(value, 'level')) {
+      if (level(value.level)) selected = value.level;
+      else {
+        validateOptions = false;
+        defects.push(configInvalid(`${path}: level must be relaxed, standard or strict`));
+      }
+    }
+  } else {
+    specified = false;
+    defects.push(configInvalid(`${path}: expected "off", a level name or an options object`));
+  }
+
+  const defaults = entry.def.defaults[selected];
+  if (specified && defaults === null) {
+    defects.push(configInvalid(`${path}: the selected level is not enabled by the catalog`));
+  }
+
+  const resolved: Options = defaults === null ? {} : structuredClone(defaults);
+  if (optionsValue !== undefined && (validateOptions || defaults !== null)) {
+    const schema = entry.def.optionSchema as Record<string, unknown>;
+    const properties = object(schema.properties) ? schema.properties : {};
+    for (const name of Object.keys(optionsValue)) {
+      if (name === 'level') continue;
+      const optionPath = `${path}.${name}`;
+      const option = optionsValue[name];
+      if (!Object.hasOwn(properties, name) || !object(properties[name])) {
+        defects.push(configInvalid(`${optionPath}: unknown option`));
+        continue;
+      }
+      if (defaults !== null && !Object.hasOwn(defaults, name)) {
+        defects.push(configInvalid(`${optionPath}: option is not used at the selected level`));
+        continue;
+      }
+      if (!validSchema(option, properties[name] as Record<string, unknown>) || !validPatternOption(name, option)) {
+        defects.push(configInvalid(`${optionPath}: value does not match the catalog option schema`));
+        continue;
+      }
+      if (defaults !== null) resolved[name] = mergeOption(resolved[name], option);
+    }
+  }
+  return { def: entry.def, level: defaults === null ? null : selected, options: resolved };
+}
+
 /** Post: V-1 (one `resolved` entry per registry ID) and V-2; failure guarantee V-3. */
-export declare function evaluate(registry: Registry, config: EffectiveConfig): Evaluation;
+export function evaluate(registry: Registry, config: EffectiveConfig): Evaluation {
+  const resolved = new Map<string, ResolvedRule>();
+  for (const [id, entry] of registry) resolved.set(id, baseResolved(config, entry));
+
+  const defects: Diagnostic[] = [];
+  for (const id of Object.keys(config.rules).sort(compareCodePoints)) {
+    const entry = registry.get(id);
+    const path = `rules[${JSON.stringify(id)}]`;
+    if (entry === undefined) {
+      defects.push(configInvalid(`${path}: unknown rule ID`));
+      continue;
+    }
+    if (entry.def.stop === 'L') {
+      defects.push(configInvalid(`${path}: a class L rule cannot be configured`));
+      continue;
+    }
+    resolved.set(id, configuredResolved(config, entry, config.rules[id], defects));
+  }
+
+  if (resolved.get('html/lang')?.level === 'strict' && config.lang === null) {
+    defects.push(configInvalid('lang: required when html/lang resolves to strict'));
+  }
+  for (let index = 0; index < config.approvals.length; index += 1) {
+    const rule = config.approvals[index]?.rule;
+    if (rule === undefined || registry.get(rule)?.def.stop !== 'C') {
+      defects.push(configInvalid(`approvals[${index}].rule: expected a registered class C rule`));
+    }
+  }
+  return { resolved, defects };
+}
+
 /** Post: evaluate().defects; with a `fault`, exactly `[fault]` (outcomeOf: `error`). */
-export declare function validate(loaded: Loaded, config: EffectiveConfig): Diagnostic[];
+export function validate(loaded: Loaded, config: EffectiveConfig): Diagnostic[] {
+  return 'fault' in loaded ? [loaded.fault] : evaluate(loaded.registry, config).defects;
+}
+
 /**
  * Pre: validate(loaded, config) returned `[]`.
  * Post: evaluate().resolved. Failure: throws when `loaded` is a fault (precondition).
  */
-export declare function resolve(loaded: Loaded, config: EffectiveConfig): ReadonlyMap<string, ResolvedRule>;
+export function resolve(loaded: Loaded, config: EffectiveConfig): ReadonlyMap<string, ResolvedRule> {
+  if ('fault' in loaded) throw new Error(loaded.fault.message);
+  return evaluate(loaded.registry, config).resolved;
+}
+
 /**
- * Post: `kebab`/`bem` -> the catalog expressions verbatim (in `bem` the element and the
- * modifier may start with a digit: `card__1`, `card--2`); `/src/` -> `src` compiled alone
- * with flag `u`, then anchored as `^(?:src)$` (whole-string match only). Allow lists are
- * not patterns: detectors compare them literally.
+ * Post: `kebab`/`bem` -> the catalog expressions; `/src/` -> `src` compiled alone with flag
+ * `u`, then anchored as `^(?:src)$` (whole-string match only). Allow lists are not
+ * patterns: detectors compare them literally.
  * Failure: throws for a value that does not compile; evaluate() turns it into a defect.
  */
-export declare function compilePattern(value: string): RegExp;
+export function compilePattern(value: string): RegExp {
+  if (value === 'kebab') return /^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$/;
+  if (value === 'bem') {
+    return /^[a-z][a-z0-9]*(?:-[a-z0-9]+)*(?:__[a-z0-9]+(?:-[a-z0-9]+)*)?(?:--[a-z0-9]+(?:-[a-z0-9]+)*)?$/;
+  }
+  if (value.length < 3 || !value.startsWith('/') || !value.endsWith('/')) {
+    throw new Error(`invalid pattern: ${value}`);
+  }
+  const source = value.slice(1, -1);
+  new RegExp(source, 'u');
+  return new RegExp(`^(?:${source})$`, 'u');
+}

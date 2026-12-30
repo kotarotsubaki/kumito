@@ -1,52 +1,40 @@
 /*
  * Why: directives apply only to real HTML, CSS and JS comments, never to look-alikes in
- * strings, attribute values or raw text; a file that does not decode or parse is not
- * scanned at all (catalog core/disable-comment, core/foreign-directive). What a comment
- * says is decided by the parser: a slice of the source keeps repaired delimiters (`--` at
- * EOF, `--!>`) and cuts names out of `<!name>` and `</ name>`, which hid directives
- * (owner decision C2-1, C2-2).
+ * strings, attribute values or raw text; and a file that does not decode or parse is not
+ * scanned at all (catalog core/disable-comment, core/foreign-directive).
  *
- * How: HTML through a parse5 Parser subclass (scripting off) that records every comment
- * token, so no list of malformed forms is needed. The parse context is the one compose
- * uses: document for the root `layout.html` and for a group `layout.html` in which parse5,
- * in document mode, reports an `html` start tag (as src/site/layouts.ts Y-2 decides it;
- * never a text search, which would see tags inside comments and miss `<html/lang="en">`);
- * body fragment for pages, error pages, parts and inner layouts. CSS through the css-tree
- * tokenizer, after postcss confirms it parses. JS through acorn `onComment`.
- * Comments are sorted and do not overlap, so one cursor walks the text once for all
- * positions; positionsOf per comment is quadratic on one long line.
+ * How: HTML through parse5 (scripting off) recording its repaired comment data, in the
+ * context compose uses: document for root `layout.html` and a group `layout.html` with an
+ * `html` start tag, body fragment otherwise. CSS through the css-tree tokenizer, after
+ * postcss confirms it parses. JS through acorn `onComment` (a hashbang is not a comment).
+ * Positions are computed in one forward pass rather than by rescanning each line.
  *
  * Contract:
  * - C-1 (pre): none beyond the SourceFile type; `file` is not mutated.
  * - C-2 (post): every comment of a readable page, error-page, layout, part, css or js
- *   file, in source order. HTML that parse5 had to repair is readable and is scanned
- *   (SPEC-65 (3)); `noscript` and `template` contents are included. A hashbang is not a
- *   comment.
+ *   file, in source order. `raw` is the source slice from the opening through the closing
+ *   delimiter, or EOF for an unclosed HTML comment; `body` is exactly what the parser
+ *   reports, never a slice of `raw`. `kind` is html, block or line; `start`/`end` index
+ *   `file.text`. `startPosition`/`endPosition` are 1-based, columns count code points,
+ *   and only LF or CRLF ends a line (positionsOf in src/config/position.ts).
  * - C-3 (empty result, never a throw for bad input): assets; `text === null`; CSS that
  *   postcss rejects; JS that fails the script parse, unless it parses as a module with an
  *   import or export declaration (a module-only file without one, e.g. top-level await,
  *   is a js/syntax file). This holds while the css/syntax and js/syntax detectors are
  *   pending; the runner additionally skips every file they report.
- * - C-4 (`body`): what the parser reports, never a slice: HTML the data of the parse5
- *   comment token (`<!-- htmlhint--` at EOF, `<!-- htmlhint--!>` -> ` htmlhint`;
- *   `<!htmlhint>` -> `htmlhint`; CRLF is LF), JS the text acorn passes (also for `<!-- x`
- *   and `--> x`), CSS the token without its delimiters.
- * - C-5 (`raw`): `text.slice(start, end)`, `end` clamped to the text length (parse5 reports
- *   one more at EOF). Used only for position, delimiters, the one-line and own-line
- *   conditions and the approval hash, never to decide what a comment says.
- * - C-6 (positions): equal to positionsOf (src/config/position.ts) for the same offsets:
- *   1-based, columns count code points (a lone surrogate is one), only LF or CRLF ends a
- *   line. Total work is linear in the text plus the number of comments.
  */
 
+import { createRequire } from 'node:module';
+import { parse as parseJs } from 'acorn';
+import { Parser, defaultTreeAdapter, html, type DefaultTreeAdapterMap, type Token } from 'parse5';
+import postcss from 'postcss';
 import type { Position, SourceFile } from '../types.ts';
 
-/**
- * One comment. `start`/`end` index `file.text` (UTF-16, end exclusive).
- * `kind`: `html` any comment node of an HTML file; `block` a CSS or JS comment between
- * slash-star and star-slash; `line` any other JS comment (`//`, and the script forms
- * `<!--` and `-->`). `body` per C-4, `raw` per C-5.
- */
+const { tokenize, tokenTypes } = createRequire(import.meta.url)('css-tree') as {
+  tokenize(text: string, callback: (type: number, start: number, end: number) => void): void;
+  tokenTypes: { Comment: number };
+};
+
 export type ScannedComment = {
   kind: 'html' | 'block' | 'line';
   start: number;
@@ -57,8 +45,132 @@ export type ScannedComment = {
   body: string;
 };
 
-/**
- * Post: C-2 to C-6. Pure. The runner calls it once per file and hands the result to both
- * directive checks.
- */
-export declare function scanComments(file: SourceFile): ScannedComment[];
+type CommentRange = Pick<ScannedComment, 'kind' | 'start' | 'end' | 'body'>;
+
+const OPTIONS = { scriptingEnabled: false, sourceCodeLocationInfo: true } as const;
+
+class CommentParser extends Parser<DefaultTreeAdapterMap> {
+  readonly ranges: CommentRange[] = [];
+  hasHtml = false;
+
+  override onComment(token: Token.CommentToken): void {
+    const location = token.location;
+    if (location) {
+      this.ranges.push({ kind: 'html', start: location.startOffset, end: location.endOffset, body: token.data });
+    }
+    super.onComment(token);
+  }
+
+  override onStartTag(token: Token.TagToken): void {
+    if (token.tagName === 'html') this.hasHtml = true;
+    super.onStartTag(token);
+  }
+}
+
+function documentRanges(text: string): { ranges: CommentRange[]; hasHtml: boolean } {
+  const parser = new CommentParser(OPTIONS);
+  parser.tokenizer.write(text, true);
+  return { ranges: parser.ranges, hasHtml: parser.hasHtml };
+}
+
+function fragmentRanges(text: string): CommentRange[] {
+  const parser = CommentParser.getFragmentParser(defaultTreeAdapter.createElement('body', html.NS.HTML, []), OPTIONS);
+  if (!(parser instanceof CommentParser)) return [];
+  parser.tokenizer.write(text, true);
+  return parser.ranges;
+}
+
+function htmlRanges(file: SourceFile, text: string): CommentRange[] {
+  const root = file.kind === 'layout' && file.path === 'layout.html';
+  const group = file.kind === 'layout' && /(?:^|\/)\([^/]*\)\/layout\.html$/.test(file.path);
+  if (root || group) {
+    const parsed = documentRanges(text);
+    if (root || parsed.hasHtml) return parsed.ranges;
+  }
+  return fragmentRanges(text);
+}
+
+function jsRanges(text: string): CommentRange[] | null {
+  for (const sourceType of ['script', 'module'] as const) {
+    const ranges: CommentRange[] = [];
+    try {
+      const tree = parseJs(text, {
+        ecmaVersion: 'latest',
+        sourceType,
+        allowHashBang: true,
+        onComment: (block, body, start, end) => ranges.push({ kind: block ? 'block' : 'line', start, end, body }),
+      });
+      if (sourceType === 'module' && !tree.body.some((node) => /^(?:Import|Export\w*)Declaration$/.test(node.type))) return null;
+      return ranges;
+    } catch {
+      // Try the module grammar after a classic-script failure.
+    }
+  }
+  return null;
+}
+
+function positioned(text: string, ranges: CommentRange[]): ScannedComment[] {
+  const output: ScannedComment[] = [];
+  let offset = 0;
+  let line = 1;
+  let column = 1;
+  const position = (target: number): Position => {
+    if (
+      target > 0 && target < text.length &&
+      text.charCodeAt(target - 1) >= 0xd800 && text.charCodeAt(target - 1) <= 0xdbff &&
+      text.charCodeAt(target) >= 0xdc00 && text.charCodeAt(target) <= 0xdfff
+    ) target -= 1;
+    while (offset < target) {
+      const code = text.charCodeAt(offset);
+      if (code === 10) {
+        line += 1;
+        column = 1;
+        offset += 1;
+        continue;
+      }
+      if (code >= 0xd800 && code <= 0xdbff && offset + 1 < target) {
+        const next = text.charCodeAt(offset + 1);
+        if (next >= 0xdc00 && next <= 0xdfff) {
+          offset += 2;
+          column += 1;
+          continue;
+        }
+      }
+      offset += 1;
+      column += 1;
+    }
+    return { line, column };
+  };
+
+  for (const range of ranges) {
+    if (text.slice(range.start, range.start + 2) === '#!') continue;
+    const end = Math.min(range.end, text.length);
+    const startPosition = position(range.start);
+    const endPosition = position(end);
+    output.push({ ...range, end, startPosition, endPosition, raw: text.slice(range.start, end) });
+  }
+  return output;
+}
+
+/** Post: C-2, C-3. Pure. */
+export function scanComments(file: SourceFile): ScannedComment[] {
+  const text = file.text;
+  if (text === null || file.kind === 'asset') return [];
+  let ranges: CommentRange[] | null = null;
+  if (file.kind === 'css') {
+    try {
+      postcss.parse(text);
+    } catch {
+      return [];
+    }
+    ranges = [];
+    tokenize(text, (type, start, end) => {
+      if (type === tokenTypes.Comment) ranges?.push({ kind: 'block', start, end, body: text.slice(start + 2, end - 2) });
+    });
+  } else if (file.kind === 'js') {
+    ranges = jsRanges(text);
+  } else {
+    ranges = htmlRanges(file, text);
+  }
+  return ranges === null ? [] : positioned(text, ranges);
+}

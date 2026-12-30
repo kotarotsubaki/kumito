@@ -15,26 +15,36 @@
  */
 
 import type { Diagnostic, EffectiveConfig, ResolvedRule } from '../types.ts';
+import { runChecks as run } from './engine.ts';
 import type { RunChecksInput } from './engine.ts';
-import type { Loaded } from './registry.ts';
+import { loaded, type Loaded } from './registry.ts';
+import { resolve, validate } from './resolve.ts';
 
 /**
  * Pre: X-1; a caller runs this before locking, recovery, checking or generating.
  * Post: `[]` when valid; otherwise the `config/invalid` defects of resolve.ts (V-2), the
  * same on every call. Catalog fault: exactly `[fault]`. Never throws.
  */
-export declare function validateRuleConfig(config: EffectiveConfig): Diagnostic[];
+export function validateRuleConfig(config: EffectiveConfig): Diagnostic[] {
+  return validate(loaded, config);
+}
+
 /**
  * Pre: validateRuleConfig(config) returned `[]`.
  * Post: exactly one entry per catalog rule ID; `level: null` means off.
  * Failure: throws only when the catalog did not load, which the precondition excludes.
  */
-export declare function resolveRules(config: EffectiveConfig): ReadonlyMap<string, ResolvedRule>;
+export function resolveRules(config: EffectiveConfig): ReadonlyMap<string, ResolvedRule> {
+  return resolve(loaded, config);
+}
+
 /**
- * Pre: validateRuleConfig(input.config) returned `[]`; see engine.ts R-1 for `input`.
- * Post: engine.ts R-2 to R-10; unsorted (the caller sorts with sortDiagnostics). Never
+ * Pre: validateRuleConfig(input.config) returned `[]`; see engine.ts for `input`.
+ * Post: engine.ts R-2 to R-9; unsorted (the caller sorts with sortDiagnostics). Never
  * rejects. `loaded` defaults to the packaged registry and exists for tests.
  */
-export declare function runChecks(input: RunChecksInput, loaded?: Loaded): Promise<Diagnostic[]>;
+export async function runChecks(input: RunChecksInput, registry: Loaded = loaded): Promise<Diagnostic[]> {
+  return run(input, registry);
+}
 
 export type { RunChecksInput } from './engine.ts';

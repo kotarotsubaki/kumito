@@ -22,17 +22,22 @@
  *   html/no-manual-generated-head stays registrable for #13; its detector must not
  *   re-report what src/compose already reports.
  * - G-4 (side effects): reads the catalog files only; writes nothing.
- * - G-5 (trust): the catalog is input, so the type of every required value is checked, not
- *   only its presence. A malformed value (e.g. `levels: null`) becomes one structured fault
- *   here instead of a TypeError in a later check.
  */
 
+import { readFileSync } from 'node:fs';
 import type { Axis, CheckStage, Diagnostic, Level, Options, RuleDef, Stop } from '../types.ts';
+import { internalError, ioError } from '../config/diagnostics.ts';
 import type { Detector } from './detector.ts';
+import { detectors as html } from './rules/html/index.ts';
+import { detectors as a11y } from './rules/a11y/index.ts';
+import { detectors as seo } from './rules/seo/index.ts';
+import { detectors as css } from './rules/css/index.ts';
+import { detectors as js } from './rules/js/index.ts';
+import { detectors as files } from './rules/files/index.ts';
+import { detectors as site } from './rules/site/index.ts';
 
 export type Category = 'html' | 'css' | 'js' | 'files' | 'other';
 
-/** One catalog rule as published (SPEC-61). `levels` value null = off at that level. */
 export type CatalogRule = {
   id: string;
   axis: Axis | null;
@@ -51,15 +56,6 @@ export type Catalog = {
   rules: CatalogRule[];
 };
 
-/** The parsed meta.json. `dependencies` are the pins; `exampleBase` the base project. */
-export type CatalogMeta = {
-  schemaVersion: 1;
-  dependencies: Record<string, string>;
-  exampleBase: Record<string, unknown>;
-  [key: string]: unknown;
-};
-
-/** `detector` absent = detection pending or owned elsewhere (G-3), never "passes". */
 export type RegistryEntry = {
   def: RuleDef;
   category: Category;
@@ -68,34 +64,151 @@ export type RegistryEntry = {
 };
 
 export type Registry = Map<string, RegistryEntry>;
+export type CatalogMeta = Record<string, unknown> & {
+  dependencies: Record<string, string>;
+  exampleBase: Record<string, unknown>;
+};
 export type Loaded = { registry: Registry } | { fault: Diagnostic };
-export type LoadResult = { registry: Registry; meta: CatalogMeta } | { fault: Diagnostic };
-/** Returns the text of one catalog file; throws an errno error when it cannot be read. */
+export type LoadedCatalog = { registry: Registry; meta: CatalogMeta } | { fault: Diagnostic };
 export type CatalogReader = (url: URL) => string;
+
+const CATEGORIES: Category[] = ['html', 'css', 'js', 'files', 'other'];
+const AXES = new Set(['html', 'a11y', 'seo', 'css', 'js', 'files', 'site']);
+const STAGES = new Set(['source', 'composed', 'site']);
+const STOPS = new Set(['L', 'C', 'O']);
+const LEVELS = ['relaxed', 'standard', 'strict'] as const;
+const DETECTED_ELSEWHERE = new Set([
+  'files/symlink', 'files/name-chars', 'files/windows-reserved', 'files/reserved-dir',
+  'files/error-page-place', 'files/parts-content', 'files/orphan-css', 'files/route-conflict',
+  'js/entry-policy', 'js/page-allow-valid', 'site/redirect-valid', 'site/redirect-chain',
+  'site/disable-unused', 'site/disable-reason-length', 'site/disable-limit',
+]);
+
+function directoryOf(rule: CatalogRule, category: Category): Axis {
+  if (category === 'other') return 'site';
+  if (category === 'html') return rule.axis ?? 'html';
+  return category;
+}
+
+function object(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function validateRule(rule: CatalogRule): void {
+  if (!object(rule)) throw new Error('catalog rule is not an object');
+  for (const field of ['id', 'axis', 'stop', 'stage', 'levels', 'optionSchema', 'summary', 'spec', 'examples']) {
+    if (!Object.hasOwn(rule, field)) throw new Error(`catalog rule is missing ${field}`);
+  }
+  if (typeof rule.id !== 'string') throw new Error('catalog rule id is not a string');
+  if (rule.axis !== null && !AXES.has(rule.axis)) throw new Error(`invalid catalog axis: ${String(rule.axis)}`);
+  if (!STOPS.has(rule.stop)) throw new Error(`invalid catalog stop class: ${String(rule.stop)}`);
+  if (!STAGES.has(rule.stage)) throw new Error(`invalid catalog stage: ${String(rule.stage)}`);
+  if (!object(rule.levels)) throw new Error(`catalog levels are not an object: ${rule.id}`);
+  for (const level of LEVELS) {
+    if (!Object.hasOwn(rule.levels, level)) throw new Error(`catalog levels are missing ${level}: ${rule.id}`);
+    const defaults = rule.levels[level];
+    if (defaults !== null && !object(defaults)) throw new Error(`catalog defaults are not an object: ${rule.id} ${level}`);
+  }
+  if (!object(rule.optionSchema)) throw new Error(`catalog optionSchema is not an object: ${rule.id}`);
+  if (typeof rule.summary !== 'string') throw new Error(`catalog summary is not a string: ${rule.id}`);
+  if (!object(rule.spec)) throw new Error(`catalog spec is not an object: ${rule.id}`);
+  if (!Array.isArray(rule.examples)) throw new Error(`catalog examples are not an array: ${rule.id}`);
+}
 
 /**
  * Pre: `catalog` is the parsed five category files; `axisArrays` the seven arrays.
  * Post: G-1, G-3. `def.check` always throws ("run through runChecks"), so a pending rule
  * can never report success.
- * Failure: throws for an entry with a missing or wrongly typed field of CatalogRule (G-5),
- * a duplicate rule ID, or a detector that is unknown, registered twice, forbidden by G-3 or
- * in the wrong directory (css.json -> css, js.json -> js, files.json -> files,
- * other.json -> site, html.json -> the rule's axis). Inputs are not mutated.
+ * Failure: throws for an entry lacking a field read here, a duplicate rule ID, or a
+ * detector that is unknown, registered twice, forbidden by G-3 or in the wrong directory
+ * (css.json -> css, js.json -> js, files.json -> files, other.json -> site,
+ * html.json -> the rule's axis). Inputs are not mutated.
  */
-export declare function buildRegistry(
+export function buildRegistry(
   catalog: Record<Category, Catalog>,
   axisArrays: Record<Axis, Detector[]>,
-): Registry;
+): Registry {
+  const registry: Registry = new Map();
+  const directories = new Map<string, Axis>();
+  for (const category of CATEGORIES) {
+    if (!object(catalog[category]) || !Array.isArray(catalog[category].rules)) {
+      throw new Error(`catalog category is malformed: ${category}`);
+    }
+    for (const rule of catalog[category].rules) {
+      validateRule(rule);
+      if (registry.has(rule.id)) throw new Error(`duplicate catalog rule: ${rule.id}`);
+      const def: RuleDef = {
+        id: rule.id,
+        axis: rule.axis,
+        stop: rule.stop,
+        stage: rule.stage,
+        defaults: rule.levels,
+        optionSchema: rule.optionSchema,
+        check: () => {
+          throw new Error(`${rule.id}: run through runChecks`);
+        },
+      };
+      registry.set(rule.id, { def, category, rule });
+      directories.set(rule.id, directoryOf(rule, category));
+    }
+  }
+
+  const registered = new Set<string>();
+  for (const axis of Object.keys(axisArrays) as Axis[]) {
+    for (const detector of axisArrays[axis]) {
+      const entry = registry.get(detector.id);
+      if (entry === undefined) throw new Error(`unknown detector: ${detector.id}`);
+      if (registered.has(detector.id)) throw new Error(`detector registered twice: ${detector.id}`);
+      if (detector.id.startsWith('core/') || DETECTED_ELSEWHERE.has(detector.id)) {
+        throw new Error(`detector owned elsewhere: ${detector.id}`);
+      }
+      if (directories.get(detector.id) !== axis) {
+        throw new Error(`detector in wrong directory: ${detector.id}`);
+      }
+      entry.detector = detector;
+      registered.add(detector.id);
+    }
+  }
+  return registry;
+}
 
 /**
- * Post: `{ registry, meta }`: the registry of G-1 and meta.json as parsed, both from
- * `read`, which defaults to reading the file as UTF-8.
+ * Post: `{ registry, meta }` (G-1) from `read`, which defaults to reading the file as UTF-8.
+ * The dependency pins and `exampleBase` of meta.json are returned too.
  * Failure: never throws. A read error whose `code` matches /^E[A-Z0-9]+$/ (a missing or
- * unreadable category file or meta.json) gives `{ fault: kumito/io-error }` naming the file
- * and code. Anything else gives `{ fault: kumito/internal }`: invalid JSON, a value that is
- * not of the declared type, `dependencies` or `exampleBase` missing or null in meta.json,
- * or a buildRegistry failure.
+ * unreadable category or meta.json) gives `{ fault: kumito/io-error }` naming the file
+ * and code; anything else (invalid JSON, a buildRegistry failure) gives
+ * `{ fault: kumito/internal }`.
  */
-export declare function loadRegistry(read?: CatalogReader): LoadResult;
-/** loadRegistry() evaluated once at import: later checks do no I/O and never throw on it. */
-export declare const loaded: LoadResult;
+export function loadRegistry(read: CatalogReader = (url) => readFileSync(url, 'utf8')): LoadedCatalog {
+  let current = '';
+  try {
+    const entries = CATEGORIES.map((category) => {
+      current = `${category}.json`;
+      return [category, JSON.parse(read(new URL(`../../catalog/${current}`, import.meta.url))) as Catalog] as const;
+    });
+    current = 'meta.json';
+    const parsed: unknown = JSON.parse(read(new URL(`../../catalog/${current}`, import.meta.url)));
+    if (!object(parsed) || !object(parsed.dependencies) || !object(parsed.exampleBase)) {
+      throw new Error('meta.json requires object dependencies and exampleBase');
+    }
+    for (const pin of Object.values(parsed.dependencies)) {
+      if (typeof pin !== 'string') throw new Error('meta.json dependency pins must be strings');
+    }
+    const meta = parsed as CatalogMeta;
+    const registry = buildRegistry(Object.fromEntries(entries) as Record<Category, Catalog>, {
+      html, a11y, seo, css, js, files, site,
+    });
+    return { registry, meta };
+  } catch (error) {
+    const code = typeof error === 'object' && error !== null && 'code' in error ? error.code : undefined;
+    if (typeof code === 'string' && /^E[A-Z0-9]+$/.test(code)) {
+      return { fault: ioError(`I/O fault: cannot read catalog/${current}: ${code}`) };
+    }
+    const detail = error instanceof Error ? error.message : String(error);
+    return { fault: internalError(`internal fault: cannot load catalog/${current}: ${detail}`) };
+  }
+}
+
+// `loadRegistry()` evaluated once at import: later checks do no I/O and never throw on it.
+export const loaded: LoadedCatalog = loadRegistry();

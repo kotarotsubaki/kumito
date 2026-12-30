@@ -11,9 +11,7 @@
  *   `ctx.composed`, `ctx.composition`, `ctx.file`; `once` = one call for folder and
  *   site rules.
  * - D-2 (input): read-only. `ctx.broken` holds the srcDir-relative paths of files that
- *   did not decode or parse; parsing detectors and reference collectors skip them. A
- *   script that parses only as a module with an import or export declaration is not in it:
- *   js/no-import has to read that file.
+ *   did not decode or parse; parsing detectors and reference collectors skip them.
  *   `ctx.pages`/`ctx.compositions` hold only non-blocked pages.
  * - D-3 (post): every finding has the detector's own `ruleId`, severity `error`,
  *   `locations[0]` = primary position (project-root-relative file), limit values as unit
@@ -32,18 +30,12 @@
  *   shared layout or part. Not for a finding about one source occurrence, and not for
  *   a11y/skip-link, which the catalog merges.
  * - D-6 (failure): a throw or rejection turns the whole run into kumito/internal.
- * - D-7 (size): a result may have any length; the runner never spreads it into call
- *   arguments (engine.ts R-10), and a detector must not do so either.
  */
 
 import type { Composition } from '../compose/index.ts';
-import type { OriginSpan } from '../compose/origins.ts';
+import { locationsOf, type OriginSpan } from '../compose/origins.ts';
 import type { ComposedPage, Diagnostic, Location, Options, RuleContext } from '../types.ts';
 
-/**
- * What a detector receives. `file`, `composed` and `composition` are set per D-1;
- * `resolved(id)` throws for an unknown ID and returns `level: null` for a rule that is off.
- */
 export type CheckContext = RuleContext & {
   pages: ComposedPage[];
   compositions: Composition[];
@@ -51,13 +43,11 @@ export type CheckContext = RuleContext & {
   broken: ReadonlySet<string>;
 };
 
-/** A diagnostic plus the merge hints of D-4 and D-5, which the runner strips (R-7). */
 export type Finding = Diagnostic & {
   page?: string;
   occurrence?: string;
 };
 
-/** One catalog rule's detector; `options` are the resolved options. See D-1 to D-7. */
 export type Detector = {
   id: string;
   scope: 'file' | 'page' | 'once';
@@ -67,15 +57,31 @@ export type Detector = {
 /**
  * Pre: `spans` belong to the composition whose html `start`/`end` (UTF-16, end exclusive)
  * index.
- * Post: locationsOf() of the narrowest span containing the whole range: the source
- * position first, then the include calls, innermost first (SPEC-28).
- * Compatibility case, only when no span contains the range: a serialized range may extend
- * through closing tags, which have no span of their own. The result is then locationsOf()
- * of the first span, in list order, that covers `start`: where the range begins, not its
- * full extent. It is accepted only when a span starts exactly at `end` and that span and
- * every span from the first one up to `end` have the same file and include chain.
- * Failure: throws when neither case holds; it never guesses a location.
+ * Post: locationsOf() of the narrowest span containing the range: the source position
+ * first, then the include calls, innermost first (SPEC-28).
+ * Failure: throws when no span contains the range; it never guesses a location.
  */
-export declare function locateComposed(spans: OriginSpan[], start: number, end: number): Location[];
+export function locateComposed(spans: OriginSpan[], start: number, end: number): Location[] {
+  let found: OriginSpan | undefined;
+  for (const span of spans) {
+    if (span.start <= start && span.end >= end && (found === undefined || span.end - span.start < found.end - found.start)) {
+      found = span;
+    }
+  }
+  if (found !== undefined) return locationsOf(found.origin);
+
+  // A serialized range can include closing tags, which have no spans of their own. Accept
+  // it only when the next span starts at its end and every covered span has the same source.
+  const source = (span: OriginSpan) => JSON.stringify([span.origin.file, span.origin.includeChain]);
+  const first = spans.find((span) => span.start <= start && span.end > start);
+  if (first !== undefined) {
+    const boundary = spans.find((span) => span.start === end && source(span) === source(first));
+    const covered = spans.filter((span) => span.start >= first.start && span.start < end);
+    if (boundary !== undefined && covered.every((span) => source(span) === source(first))) {
+      return locationsOf(first.origin);
+    }
+  }
+  throw new Error(`no origin span contains ${start}..${end}`);
+}
 
 export { compilePattern } from './resolve.ts';

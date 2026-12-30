@@ -1,44 +1,95 @@
 /*
  * Why: a malformed or forbidden disable directive must never suppress anything.
  *
- * How: validate each candidate (trimmed `body` starting with `kumito-disable`) as a whole
- * against the catalog's seven conditions, using scanned comments, not text search. The form
- * is matched on the trimmed `body`, the delimiters and line conditions on `raw`
- * (comments.ts C-4, C-5). Line texts and the next non-blank line of every line are computed
- * once per file, so each comment costs constant time besides its own length.
+ * How: validate each candidate (trimmed parser body starting with `kumito-disable`) as a
+ * whole against the catalog's seven conditions. Line targets and the next candidate are
+ * indexed once, so a large file does not lead to quadratic searches.
  *
  * Contract:
- * - DC-1 (valid iff all): `raw` starts with `<!--` and ends with `-->` in HTML, or is a
- *   block comment in CSS/JS (never `//`); it is on one line (LF/CRLF); only whitespace
- *   elsewhere on that line; the catalog pattern; non-empty trimmed reason; every ID known,
- *   class C and not repeated; a target line (first later line with non-whitespace) exists
- *   and no candidate comment, valid or not, starts on it, including one that ends later.
+ * - DC-1 (valid iff all): `<!-- -->` in HTML or `/* *\/` in CSS/JS (never `//`); one line
+ *   (LF/CRLF); only whitespace elsewhere on it; the catalog pattern; non-empty trimmed
+ *   reason; every ID known, class C and not repeated; a target line (first later line
+ *   with non-whitespace) exists and no candidate comment range overlaps it, including one
+ *   that only starts there and ends later.
  * - DC-2 (post): exactly one diagnostic per invalid candidate, anchored at the comment
- *   start, stage source, however many conditions fail. Its message names the first
- *   condition that failed in the validator's own order; callers must not rely on which one
- *   that is (catalog). Other comments give nothing.
- * - DC-3 (failure): an invalid candidate has no effect at all: it suppresses, counts and
- *   matches nothing, and violations of the rules it names remain errors.
- * - DC-4 (malformed HTML): what parse5 turns into a comment is judged like any other. So
- *   `<!kumito-disable ...>`, `</ kumito-disable ...>`, `<!-- kumito-disable ... --!>` and one
- *   ended by EOF are candidates that fail the delimiter condition (REQ-030).
+ *   start, stage source, however many conditions fail. Other comments give nothing.
+ * - DC-3 (failure): an invalid candidate has no effect at all; class L and O violations
+ *   it names remain.
  */
 
 import type { Diagnostic, EffectiveConfig, SourceFile } from '../../types.ts';
 import type { ScannedComment } from '../comments.ts';
-import type { ValidDisable } from '../disable.ts';
+import { approvalHash, type ValidDisable } from '../disable.ts';
 import type { Registry } from '../registry.ts';
 
-/** Every candidate of the file is in exactly one list, each in source order. */
+const ID = '[a-z0-9]+(?:-[a-z0-9]+)*/[a-z0-9]+(?:-[a-z0-9]+)*';
+const FORM = new RegExp(`^kumito-disable-next-line[ \\t]+(${ID}(?:[ \\t]*,[ \\t]*${ID})*)[ \\t]+--(?:[ \\t]+(.*))?$`);
+const HTML = new Set(['page', 'error-page', 'layout', 'part']);
+
 export type DisableFileResult = { diagnostics: Diagnostic[]; disables: ValidDisable[] };
 
-/**
- * Pre: `comments` is scanComments(file) of the same `file`; `registry` holds the catalog.
- * Post: DC-1 to DC-4. Pure; inputs are not mutated; no comments gives two empty lists.
- */
-export declare function scanDisableFile(
+/** Scan one readable source and judge every candidate without changing the input. */
+export function scanDisableFile(
   file: SourceFile,
   config: EffectiveConfig,
   registry: Registry,
   comments: ScannedComment[],
-): DisableFileResult;
+): DisableFileResult {
+  const text = file.text;
+  const result: DisableFileResult = { diagnostics: [], disables: [] };
+  if (text === null) return result;
+
+  const lines = text.split('\n');
+  const nextTargets: (number | null)[] = Array(lines.length);
+  let nextTarget: number | null = null;
+  for (let index = lines.length - 1; index >= 0; index -= 1) {
+    nextTargets[index] = nextTarget;
+    if (lines[index]?.trim() !== '') nextTarget = index;
+  }
+
+  const bodies = comments.map((comment) => comment.body.trim());
+  const nextCandidates: (number | null)[] = Array(comments.length);
+  let nextCandidate: number | null = null;
+  for (let index = comments.length - 1; index >= 0; index -= 1) {
+    nextCandidates[index] = nextCandidate;
+    if (bodies[index]?.startsWith('kumito-disable')) nextCandidate = comments[index]?.startPosition.line ?? null;
+  }
+
+  for (let index = 0; index < comments.length; index += 1) {
+    const comment = comments[index] as ScannedComment;
+    const trimmed = bodies[index] as string;
+    if (!trimmed.startsWith('kumito-disable')) continue;
+    const match = FORM.exec(trimmed);
+    const rules = match?.[1]?.split(',').map((id) => id.trim()) ?? [];
+    const reason = match?.[2]?.trim() ?? '';
+    const sourceLine = comment.startPosition.line - 1;
+    const targetIndex = nextTargets[sourceLine] ?? null;
+    const targetText = targetIndex === null ? null : lines[targetIndex] as string;
+    const delimiters = HTML.has(file.kind)
+      ? comment.raw.startsWith('<!--') && comment.raw.endsWith('-->')
+      : comment.raw.startsWith('/*') && comment.raw.endsWith('*/');
+    const known = rules.length > 0 && new Set(rules).size === rules.length && rules.every((id) => registry.get(id)?.def.stop === 'C');
+    const stacked = targetIndex !== null && nextCandidates[index] === targetIndex + 1;
+    const valid = delimiters && !comment.raw.includes('\n') && match !== null && reason !== '' && known &&
+      lines[sourceLine]?.trim() === comment.raw && targetText !== null && !stacked;
+    if (!valid) {
+      result.diagnostics.push({
+        ruleId: 'core/disable-comment', severity: 'error', stage: 'source',
+        message: 'The directive does not satisfy the catalog form and target requirements.',
+        locations: [{ file: `${config.srcDir}/${file.path}`, start: comment.startPosition, end: comment.endPosition }],
+        actual: null, expected: null, fix: null,
+      });
+      continue;
+    }
+    result.disables.push({
+      ...comment,
+      file: `${config.srcDir}/${file.path}`,
+      targetLine: (targetIndex as number) + 1,
+      targetText: targetText as string,
+      rules,
+      reason,
+      hash: approvalHash(comment.raw, targetText as string),
+    });
+  }
+  return result;
+}
