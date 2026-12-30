@@ -1,0 +1,353 @@
+/*
+ * TEST-24 (SPEC-30, SPEC-61; REQ-001 to REQ-004, REQ-015): the registry is exactly the
+ * catalog, its guards, the catalog-fault boundary (S1-4: meta.json too) and the generated
+ * documents.
+ */
+
+import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import { cpSync, existsSync, readFileSync, readdirSync, symlinkSync } from 'node:fs';
+import { basename, join } from 'node:path';
+import { describe, test } from 'node:test';
+import type { Detector } from '../src/check/detector.ts';
+import { renderRuleDocs } from '../src/check/generate.ts';
+import { resolveRules, runChecks, validateRuleConfig } from '../src/check/index.ts';
+import { buildRegistry, loaded, loadRegistry, type CatalogRule, type Loaded, type Registry } from '../src/check/registry.ts';
+import { resolve, validate } from '../src/check/resolve.ts';
+import { outcomeOf } from '../src/config/diagnostics.ts';
+import {
+  AXES, CATEGORIES, RULES, directoryOf, effective, emptyAxes, inputOf, project, readCatalog,
+} from './helpers/check.ts';
+import { REPO, scratch } from './helpers/layout.ts';
+
+const FOUNDATION = [
+  'core/disable-comment', 'core/approval-orphan', 'core/foreign-directive',
+  'site/disable-unused', 'site/disable-reason-length', 'site/disable-limit',
+];
+const DETECTED_ELSEWHERE = [
+  'files/symlink', 'files/name-chars', 'files/windows-reserved', 'files/reserved-dir', 'files/error-page-place',
+  'files/parts-content', 'files/orphan-css', 'files/route-conflict', 'js/entry-policy', 'js/page-allow-valid',
+  'site/redirect-valid', 'site/redirect-chain',
+];
+const FORBIDDEN = [...new Set([...RULES.filter((r) => r.id.startsWith('core/')).map((r) => r.id), ...FOUNDATION, ...DETECTED_ELSEWHERE])];
+
+const noop = (id: string): Detector => ({ id, scope: 'once', check: () => [] });
+
+/** The control of the guard tests: the unchanged input builds, so a throw is the guard's. */
+const control = () => assert.doesNotThrow(() => buildRegistry(readCatalog(), emptyAxes()));
+
+function registryIn(value: Loaded): Registry {
+  if (!('registry' in value)) assert.fail(`the catalog must load: ${value.fault.message}`);
+  return value.registry;
+}
+
+describe('the packaged registry equals the catalog (TEST-24)', () => {
+  test('has exactly the 226 catalog rule IDs, no more and no fewer', () => {
+    const registry = registryIn(loadRegistry());
+    assert.equal(RULES.length, 226);
+    assert.deepEqual([...registry.keys()].sort(), RULES.map((r) => r.id).sort());
+  });
+
+  test('every id, axis, stop class, stage, per-level default, option schema and category equals the catalog', () => {
+    const registry = registryIn(loadRegistry());
+    for (const raw of RULES) {
+      const { category, ...rule } = raw;
+      const entry = registry.get(raw.id);
+      assert.ok(entry, raw.id);
+      assert.equal(entry.category, category, raw.id);
+      assert.deepEqual(entry.rule, rule, raw.id);
+      assert.deepEqual(
+        { id: entry.def.id, axis: entry.def.axis, stop: entry.def.stop, stage: entry.def.stage, defaults: entry.def.defaults, optionSchema: entry.def.optionSchema },
+        { id: raw.id, axis: raw.axis, stop: raw.stop, stage: raw.stage, defaults: raw.levels, optionSchema: raw.optionSchema },
+        raw.id,
+      );
+    }
+  });
+
+  test('axis is null exactly for core/*', () => {
+    for (const entry of registryIn(loadRegistry()).values()) {
+      assert.equal(entry.def.axis === null, entry.def.id.startsWith('core/'), entry.def.id);
+    }
+  });
+
+  test('def.check of a pending rule never reports success: it throws', () => {
+    for (const entry of registryIn(loadRegistry()).values()) {
+      assert.throws(() => entry.def.check({} as never, {}), /run through runChecks/, entry.def.id);
+    }
+  });
+
+  test('`loaded` is the registry evaluated at import', () => {
+    assert.equal(registryIn(loaded).size, 226);
+  });
+
+  test('the public functions use it', async (t) => {
+    assert.deepEqual(validateRuleConfig(effective()), []);
+    assert.equal(resolveRules(effective()).size, 226);
+    const input = await inputOf(project(t, { 'index.html': '<title>Home</title>\n<!-- htmlhint -->\n<h1>Home</h1>\n' }));
+    const diagnostics = await runChecks(input);
+    assert.equal(diagnostics.filter((d) => d.ruleId === 'core/foreign-directive').length, 1);
+  });
+});
+
+describe('the seven registration entry points (REQ-002)', () => {
+  for (const axis of AXES) {
+    test(`rules/${axis}/index.ts exports a detectors array, empty until a unit adds rule files`, async () => {
+      const module = (await import(`../src/check/rules/${axis}/index.ts`)) as { detectors: Detector[] };
+      assert.ok(Array.isArray(module.detectors));
+      // Conditional on purpose: #7 to #10 fill their directory without editing this test.
+      const files = readdirSync(join(REPO, 'src', 'check', 'rules', axis));
+      if (files.join() === 'index.ts') assert.deepEqual(module.detectors, []);
+      assert.doesNotThrow(() => buildRegistry(readCatalog(), { ...emptyAxes(), [axis]: module.detectors }));
+    });
+  }
+});
+
+describe('buildRegistry guards', () => {
+  test('accepts one detector in each directory and does not mutate its inputs', () => {
+    const axes = emptyAxes();
+    const ids = ['html/no-empty-href', 'a11y/img-alt', 'seo/favicon', 'a11y/focus-visible', 'css/no-important', 'js/syntax', 'files/utf8', 'site/todo-marker'];
+    for (const id of ids) axes[directoryOf(id)].push(noop(id));
+    const catalog = readCatalog();
+    const before = structuredClone(catalog);
+    const counts = AXES.map((a) => axes[a].length);
+    const registry = buildRegistry(catalog, axes);
+    for (const id of ids) assert.equal(registry.get(id)?.detector?.id, id);
+    assert.equal(registry.get('css/syntax')?.detector, undefined, 'a pending rule stays registered without a detector');
+    assert.deepEqual(catalog, before);
+    assert.deepEqual(AXES.map((a) => axes[a].length), counts);
+  });
+
+  test('html/no-manual-generated-head stays registrable for #13', () => {
+    assert.doesNotThrow(() => buildRegistry(readCatalog(), { ...emptyAxes(), html: [noop('html/no-manual-generated-head')] }));
+  });
+
+  for (const id of FORBIDDEN) {
+    test(`refuses a detector for ${id} (owned elsewhere)`, () => {
+      control();
+      assert.throws(() => buildRegistry(readCatalog(), { ...emptyAxes(), [directoryOf(id)]: [noop(id)] }));
+    });
+  }
+
+  const wrongDirectory: [string, (typeof AXES)[number]][] = [
+    ['a11y/focus-visible', 'a11y'], ['a11y/img-alt', 'html'], ['seo/favicon', 'html'], ['html/no-empty-href', 'a11y'],
+    ['css/no-important', 'files'], ['js/syntax', 'css'], ['files/utf8', 'site'], ['site/todo-marker', 'files'],
+  ];
+  for (const [id, directory] of wrongDirectory) {
+    test(`refuses ${id} in rules/${directory}/`, () => {
+      control();
+      assert.throws(() => buildRegistry(readCatalog(), { ...emptyAxes(), [directory]: [noop(id)] }));
+    });
+  }
+
+  test('refuses an unknown detector ID and a detector registered twice', () => {
+    control();
+    assert.throws(() => buildRegistry(readCatalog(), { ...emptyAxes(), css: [noop('css/no-such-rule')] }));
+    assert.throws(() => buildRegistry(readCatalog(), { ...emptyAxes(), css: [noop('css/no-important'), noop('css/no-important')] }));
+  });
+
+  test('refuses a duplicate catalog rule ID, within a file and across files', () => {
+    control();
+    const within = readCatalog();
+    within.css.rules.push(within.css.rules[0] as CatalogRule);
+    assert.throws(() => buildRegistry(within, emptyAxes()));
+    const across = readCatalog();
+    across.js.rules.push(across.css.rules[0] as CatalogRule);
+    assert.throws(() => buildRegistry(across, emptyAxes()));
+  });
+
+  for (const field of ['id', 'axis', 'stop', 'stage', 'levels', 'optionSchema'] as const) {
+    test(`refuses a catalog entry without "${field}"`, () => {
+      control();
+      const catalog = readCatalog();
+      delete (catalog.files.rules[0] as Partial<CatalogRule>)[field];
+      assert.throws(() => buildRegistry(catalog, emptyAxes()));
+    });
+  }
+});
+
+describe('catalog faults are returned, never thrown (SPEC-31)', () => {
+  const real = (url: URL) => readFileSync(url, 'utf8');
+  const failing = (name: string, fail: () => string) => (url: URL) => (basename(url.pathname) === name ? fail() : real(url));
+  const throwing = (error: unknown) => () => {
+    throw error;
+  };
+
+  function fault(value: Loaded, ruleId: string): string {
+    assert.ok('fault' in value, 'expected a fault');
+    assert.equal(value.fault.ruleId, ruleId);
+    assert.equal(value.fault.severity, 'error');
+    assert.equal(value.fault.stage, 'runtime');
+    assert.deepEqual(value.fault.locations, []);
+    return value.fault.message;
+  }
+
+  test('the reader is asked for the five category files and meta.json', () => {
+    const asked: string[] = [];
+    registryIn(loadRegistry((url) => {
+      asked.push(basename(url.pathname));
+      return real(url);
+    }));
+    for (const name of [...CATEGORIES, 'meta']) assert.ok(asked.includes(`${name}.json`), name);
+  });
+
+  for (const name of ['html.json', 'css.json', 'js.json', 'files.json', 'other.json', 'meta.json']) {
+    for (const code of ['ENOENT', 'EACCES']) {
+      test(`${code} on ${name} is kumito/io-error naming the file and the code`, () => {
+        const error = Object.assign(new Error('nope'), { code });
+        const message = fault(loadRegistry(failing(name, throwing(error))), 'kumito/io-error');
+        assert.ok(message.includes(name) && message.includes(code), message);
+      });
+    }
+  }
+
+  const internal: [string, string, () => string][] = [
+    ['invalid JSON in a category file', 'css.json', () => '{'],
+    ['invalid JSON in meta.json', 'meta.json', () => ''],
+    ['a rule without its levels', 'css.json', () => JSON.stringify({ schemaVersion: 1, category: 'css', rules: [{ id: 'css/x', axis: 'css', stop: 'C', stage: 'source' }] })],
+    ['a duplicate rule ID', 'js.json', () => readFileSync(join(REPO, 'catalog', 'css.json'), 'utf8')],
+    ['a non-errno error code', 'css.json', throwing(Object.assign(new Error('x'), { code: 'ERR_INVALID_ARG_TYPE' }))],
+    ['a thrown non-Error', 'css.json', throwing('boom')],
+    ['a thrown null', 'css.json', throwing(null)],
+  ];
+  for (const [name, file, fail] of internal) {
+    test(`${name} is kumito/internal`, () => {
+      fault(loadRegistry(failing(file, fail)), 'kumito/internal');
+    });
+  }
+
+  // D5: meta.json is really read, not only opened.
+  test('meta.json is returned as parsed, with its dependency pins and exampleBase', () => {
+    const value = loadRegistry();
+    assert.ok('meta' in value, 'expected meta');
+    const file = JSON.parse(readFileSync(join(REPO, 'catalog', 'meta.json'), 'utf8')) as Record<string, unknown>;
+    assert.deepEqual(value.meta, file);
+    assert.deepEqual(value.meta.dependencies, file.dependencies);
+    assert.deepEqual(value.meta.exampleBase, file.exampleBase);
+    assert.ok(Object.keys(value.meta.dependencies).length > 0);
+  });
+
+  const edited = (name: string, edit: (parsed: Record<string, unknown>) => unknown) => () =>
+    JSON.stringify(edit(JSON.parse(readFileSync(join(REPO, 'catalog', name), 'utf8')) as Record<string, unknown>));
+  const firstRule = (change: Record<string, unknown>) => (parsed: Record<string, unknown>) => {
+    const [first, ...rest] = parsed.rules as object[];
+    return { ...parsed, rules: [{ ...first, ...change }, ...rest] };
+  };
+
+  // S1-4: parseable JSON with a malformed value is one structured fault.
+  const malformed: [string, string, (parsed: Record<string, unknown>) => unknown][] = [
+    ...['dependencies', 'exampleBase'].flatMap((field) =>
+      [undefined, null, 1, []].map(
+        (value) => [`${field} ${value === undefined ? 'missing' : JSON.stringify(value)}`, 'meta.json', (m: Record<string, unknown>) => ({ ...m, [field]: value })] as [string, string, (parsed: Record<string, unknown>) => unknown],
+      ),
+    ),
+    ['a dependency pin that is not a string', 'meta.json', (m) => ({ ...m, dependencies: { parse5: 8 } })],
+    ['meta.json that is null', 'meta.json', () => null],
+    ['a category file that is null', 'css.json', () => null],
+    ['rules that are not an array', 'css.json', (c) => ({ ...c, rules: {} })],
+    ['a rule that is null', 'css.json', (c) => ({ ...c, rules: [null] })],
+    ...(
+      [
+        ['id', 1], ['axis', 'nope'], ['stop', 'X'], ['stage', 'later'], ['levels', null], ['levels', 1],
+        ['levels', { relaxed: null, standard: 1, strict: null }], ['levels', { relaxed: null, standard: null }],
+        ['optionSchema', null], ['optionSchema', 'x'], ['summary', 1], ['examples', null],
+      ] as const
+    ).map(([field, value]) => [`a rule whose ${field} is ${JSON.stringify(value)}`, 'css.json', firstRule({ [field]: value })] as [string, string, (parsed: Record<string, unknown>) => unknown]),
+  ];
+  for (const [name, file, edit] of malformed) {
+    test(`${name} is one kumito/internal, returned by validate and never thrown`, () => {
+      const broken = loadRegistry(failing(file, edited(file, edit)));
+      fault(broken, 'kumito/internal');
+      assert.ok('fault' in broken);
+      assert.deepEqual(validate(broken, effective()), [broken.fault]);
+    });
+  }
+
+  test('a fault is the only result of validate and runChecks, with outcome error; resolve throws', async (t) => {
+    const broken = loadRegistry(failing('css.json', () => '{'));
+    assert.ok('fault' in broken);
+    const config = effective({ rules: { 'x/y': 'off' } });
+    assert.deepEqual(validate(broken, config), [broken.fault]);
+    assert.equal(outcomeOf(validate(broken, config), false), 'error');
+    const input = await inputOf(project(t, { 'index.html': '<title>Home</title>\n<!-- htmlhint -->\n' }));
+    assert.deepEqual(await runChecks(input, broken), [broken.fault]);
+    assert.throws(() => resolve(broken, config));
+  });
+});
+
+describe('docs/rules/ is generated from the catalog (REQ-004)', () => {
+  const committed = (category: string) => readFileSync(join(REPO, 'docs', 'rules', `${category}.md`), 'utf8');
+
+  for (const category of CATEGORIES) {
+    test(`${category}.md carries the judgment specification and the example notes of its rules`, () => {
+      const text = renderRuleDocs(category);
+      const plain = (value: unknown): value is string => typeof value === 'string' && /^[A-Za-z0-9 ,.'()-]+$/.test(value);
+      for (const rule of readCatalog()[category].rules) {
+        for (const value of Object.values(rule.spec as Record<string, unknown>)) if (plain(value)) assert.ok(text.includes(value), `${rule.id}: ${value}`);
+        for (const example of rule.examples as { note: string }[]) if (plain(example.note)) assert.ok(text.includes(example.note), `${rule.id}: ${example.note}`);
+      }
+    });
+
+    test(`${category}.md equals a fresh render, twice, LF only with one final newline`, () => {
+      const text = renderRuleDocs(category);
+      assert.equal(renderRuleDocs(category), text);
+      assert.equal(committed(category), text);
+      assert.ok(!text.includes('\r'));
+      assert.ok(text.endsWith('\n') && !text.endsWith('\n\n'));
+    });
+
+    test(`${category}.md documents every rule of the category`, () => {
+      const text = renderRuleDocs(category);
+      for (const rule of readCatalog()[category].rules) {
+        assert.ok(text.includes(rule.id), rule.id);
+        if (/^[A-Za-z0-9 ,.'()-]+$/.test(rule.summary)) assert.ok(text.includes(rule.summary), `${rule.id}: summary`);
+      }
+    });
+  }
+
+  test('running generate.ts in a copy writes the committed bytes, a second run changes nothing, importing writes nothing', (t) => {
+    const copy = scratch(t, 'kumito-generate-');
+    for (const name of ['src', 'catalog', 'schema', 'package.json']) cpSync(join(REPO, name), join(copy, name), { recursive: true });
+    symlinkSync(join(REPO, 'node_modules'), join(copy, 'node_modules'), process.platform === 'win32' ? 'junction' : 'dir');
+    cpSync(join(REPO, 'docs'), join(copy, 'docs'), { recursive: true });
+    const outputs = [...CATEGORIES.map((c) => join('docs', 'rules', `${c}.md`)), join('schema', 'kumito.config.schema.json')];
+    const node = (args: string[]) => {
+      const child = spawnSync(process.execPath, args, { cwd: copy, encoding: 'utf8' });
+      assert.equal(child.status, 0, child.stderr);
+    };
+    for (const c of CATEGORIES) cpSync(join(REPO, 'package.json'), join(copy, 'docs', 'rules', `${c}.md`));
+    node(['--input-type=module', '-e', "await import('./src/check/generate.ts')"]);
+    for (const c of CATEGORIES) {
+      assert.equal(readFileSync(join(copy, 'docs', 'rules', `${c}.md`), 'utf8'), readFileSync(join(REPO, 'package.json'), 'utf8'), `import wrote ${c}.md`);
+    }
+    for (const pass of [1, 2]) {
+      node(['src/check/generate.ts']);
+      for (const path of outputs) {
+        assert.ok(existsSync(join(copy, path)), path);
+        assert.ok(readFileSync(join(copy, path)).equals(readFileSync(join(REPO, path))), `pass ${pass}: ${path}`);
+      }
+    }
+  });
+});
+
+describe('the hand-written option validator stays complete (REQ-015)', () => {
+  test('catalog option fragments use only the keywords the runtime interprets', () => {
+    const supported = new Set(['type', 'properties', 'additionalProperties', 'items', 'minLength', 'minimum', 'maximum', 'enum', 'anyOf', 'pattern', 'uniqueItems', 'minItems', 'description']);
+    const walk = (fragment: Record<string, unknown>, id: string): void => {
+      for (const [keyword, value] of Object.entries(fragment)) {
+        assert.ok(supported.has(keyword), `${id}: ${keyword}`);
+        if (keyword === 'properties') for (const child of Object.values(value as object)) walk(child as Record<string, unknown>, id);
+        if (keyword === 'items') walk(value as Record<string, unknown>, id);
+        if (keyword === 'anyOf') for (const child of value as Record<string, unknown>[]) walk(child, id);
+      }
+    };
+    for (const rule of RULES) walk(rule.optionSchema as Record<string, unknown>, rule.id);
+  });
+
+  test('src/check/ imports no Schema validator and nothing downstream of it', () => {
+    const root = join(REPO, 'src', 'check');
+    for (const file of readdirSync(root, { recursive: true, encoding: 'utf8' }).filter((f) => f.endsWith('.ts'))) {
+      const imports = [...readFileSync(join(root, file), 'utf8').matchAll(/(?:from\s+|import\s*\()['"]([^'"]+)['"]/g)].map((m) => m[1] as string);
+      for (const specifier of imports) assert.doesNotMatch(specifier, /^ajv|\/(?:session|emit|dev|internal)\//, `${file}: ${specifier}`);
+    }
+  });
+});
