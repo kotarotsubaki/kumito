@@ -113,6 +113,37 @@ describe('pending approval and approval (SPEC-44, SPEC-45)', () => {
     assert.deepEqual(found.map((d) => d.approval?.hash), [HASH]);
   });
 
+  // C1-4: only CRLF and LF end a line (catalog), so any other trailing CR is hashed.
+  for (const [name, source, line] of [
+    ['an extra CR before CRLF', `<title>Home</title>\n${COMMENT}\n${TARGET}\r\r\n`, `${TARGET}\r`],
+    ['a lone CR at the end of the file', `<title>Home</title>\n${COMMENT}\n${TARGET}\r`, `${TARGET}\r`],
+    ['two lone CRs at the end of the file', `<title>Home</title>\n${COMMENT}\n${TARGET}\r\r`, `${TARGET}\r\r`],
+  ] as const) {
+    test(`${name} is part of the target line: pending and an orphan, then its own hash passes`, async (t) => {
+      const approvals = [{ file: 'src/index.html', rule: 'html/no-empty-href', reason: REASON, hash: HASH }];
+      const root = project(t, { 'index.html': source }, { approvals });
+      const found = await runAt(root, [emptyHref]);
+      assert.deepEqual(brief(found), ['core/approval-orphan error', 'html/no-empty-href pending-approval']);
+      const [pasted] = approve(root, found);
+      assert.equal(pasted?.hash, `sha256:${createHash('sha256').update(`${COMMENT}\n${line}`, 'utf8').digest('hex')}`);
+      assert.deepEqual(await runAt(root, [emptyHref]), []);
+    });
+  }
+
+  test('an extra CR before CRLF on a CSS target line also changes the hash', async (t) => {
+    const comment = '/* kumito-disable-next-line css/no-important -- the vendor widget forces it */';
+    const target = '  color: red !important;';
+    const approvals = [{ file: 'src/global.css', rule: 'css/no-important', reason: 'the vendor widget forces it', hash: approvalHash(comment, target) }];
+    const found = await run(t, { files: { 'global.css': `a {\r\n  ${comment}\r\n${target}\r\r\n}\r\n` }, config: { approvals }, detectors: [important] });
+    assert.deepEqual(brief(found), ['core/approval-orphan error', 'css/no-important pending-approval']);
+  });
+
+  test('an approval of the LF source passes the CRLF source', async (t) => {
+    const approvals = [{ file: 'src/index.html', rule: 'html/no-empty-href', reason: REASON, hash: HASH }];
+    const source = index(COMMENT, TARGET).replaceAll('\n', '\r\n');
+    assert.deepEqual(await run(t, { files: { 'index.html': source }, config: { approvals }, detectors: [emptyHref] }), []);
+  });
+
   for (const [name, comment, target] of [
     ['one character of the target line', COMMENT, '<a href="#">Tof</a>'],
     ['the reason of the comment', COMMENT.replace('print', 'paper'), TARGET],
@@ -456,6 +487,31 @@ describe('which files and comments are scanned', () => {
   test('a JS module with an import is scanned', async (t) => {
     const found = await run(t, { files: { 'app.js': '// jshint\nimport a from "./b.js";\n' }, config: { globalJs: ['app.js'] } });
     assert.equal(ofRule(found, 'core/foreign-directive').length, 1);
+  });
+});
+
+// C1-3: valid JavaScript the parser gives up on must not pass with its directives unchecked.
+describe('a JavaScript parser failure on valid source is never a silent pass (SPEC-31, SPEC-43)', () => {
+  for (const [name, statement] of [
+    ['a very long expression', `var a = 1${'+1'.repeat(200_000)};`],
+    ['very deep nesting', `var a = ${'['.repeat(100_000)}${']'.repeat(100_000)};`],
+  ] as const) {
+    test(`${name}: both directives are reported, or the run is kumito/internal`, async (t) => {
+      // Added after composeSite, so that only src/check/ is under test.
+      const input = await inputOf(project(t));
+      const text = `// jslint\n${statement}\n/* kumito-disable foo */\nvar b;\n`;
+      const file: SourceFile = { path: 'deep.js', kind: 'js', outPath: null, bytes: new TextEncoder().encode(text), text };
+      const found = await runChecks({ ...input, site: { ...input.site, files: [...input.site.files, file] } }, { registry: registryOf() });
+      assert.deepEqual(
+        brief(found),
+        found.some((d) => d.ruleId === 'kumito/internal') ? ['kumito/internal error'] : ['core/disable-comment error', 'core/foreign-directive error'],
+      );
+    });
+  }
+
+  test('a real syntax error is not an internal fault', async (t) => {
+    const found = await run(t, { files: { 'app.js': '// jslint\na +;\n' }, config: { globalJs: ['app.js'] } });
+    assert.deepEqual(ofRule(found, 'kumito/internal'), []);
   });
 });
 

@@ -253,7 +253,73 @@ describe('catalog faults are returned, never thrown (SPEC-31)', () => {
       ] as const
     ).map(([field, value]) => [`a rule whose ${field} is ${JSON.stringify(value)}`, 'css.json', firstRule({ [field]: value })] as [string, string, (parsed: Record<string, unknown>) => unknown]),
   ];
-  for (const [name, file, edit] of malformed) {
+  // C1-1: every nested value of a rule is checked, not only the outer containers.
+  type Edit = (parsed: Record<string, unknown>) => unknown;
+  type Fields = Record<string, unknown>;
+  const spec: Fields = {
+    targets: 'Every file.', counting: 'One per file.', normalization: null, boundary: null,
+    anchor: 'The start of the file.', actual: null, expected: null, notes: [],
+  };
+  const example: Fields = { level: 'standard', file: 'index.html', input: '<p></p>\n', valid: true, note: 'Valid.' };
+  const schema = (properties: unknown) => ({ type: 'object', properties, additionalProperties: false });
+  const without = (value: Fields, key: string) => Object.fromEntries(Object.entries(value).filter(([k]) => k !== key));
+  const cssRule = (label: string, change: Fields): [string, string, Edit] => [label, 'css.json', firstRule(change)];
+
+  const nested: [string, string, Edit][] = [
+    cssRule('an empty spec', { spec: {} }),
+    ...Object.keys(spec).map((key) => cssRule(`a spec without ${key}`, { spec: without(spec, key) })),
+    ...(
+      [
+        ['targets', 1], ['counting', {}], ['normalization', 1], ['boundary', true], ['anchor', {}],
+        ['actual', 1], ['expected', {}], ['notes', 1], ['notes', [1]], ['notes', [null]],
+      ] as const
+    ).map(([key, value]) => cssRule(`a spec whose ${key} is ${JSON.stringify(value)}`, { spec: { ...spec, [key]: value } })),
+    ...[null, 1, 'x', [], {}].map((value) => cssRule(`an example that is ${JSON.stringify(value)}`, { examples: [value] })),
+    cssRule('a good example followed by a null one', { examples: [example, null] }),
+    ...['level', 'file', 'valid', 'note'].map((key) => cssRule(`an example without ${key}`, { examples: [without(example, key)] })),
+    cssRule('an example with neither input nor files', { examples: [without(example, 'input')] }),
+    ...(
+      [
+        ['level', 'loose'], ['level', 1], ['file', 1], ['input', 1], ['valid', 'yes'], ['note', 1], ['count', '1'],
+        ['options', 1], ['options', []], ['files', 1], ['files', []], ['config', 1], ['filesGenerated', 1], ['pad', 1],
+        ['totalBytes', 'x'],
+      ] as const
+    ).map(([key, value]) => cssRule(`an example whose ${key} is ${JSON.stringify(value)}`, { examples: [{ ...example, [key]: value }] })),
+    ...[null, 1, 'x', []].map((value) => cssRule(`optionSchema.properties ${JSON.stringify(value)}`, { optionSchema: schema(value) })),
+    ...[null, 1, 'x', []].map((value) => cssRule(`an option property ${JSON.stringify(value)}`, { optionSchema: schema({ extra: value }) })),
+    ...(
+      [
+        ['type', 1], ['items', null], ['items', 1], ['anyOf', null], ['anyOf', [null]], ['enum', null], ['enum', 'x'],
+        ['properties', null], ['properties', { inner: null }], ['minimum', '1'], ['maximum', null], ['minLength', 'x'],
+        ['minItems', 'x'], ['uniqueItems', 'yes'], ['pattern', 1],
+      ] as const
+    ).map(([key, value]) => cssRule(`an option property whose ${key} is ${JSON.stringify(value)}`, { optionSchema: schema({ extra: { [key]: value } }) })),
+    cssRule('items holding a malformed keyword', { optionSchema: schema({ extra: { type: 'array', items: { enum: null } } }) }),
+    cssRule('an optionSchema without type', { optionSchema: { additionalProperties: false } }),
+    cssRule('an optionSchema of type array', { optionSchema: { type: 'array', additionalProperties: false } }),
+    cssRule('an optionSchema without additionalProperties', { optionSchema: { type: 'object' } }),
+    cssRule('an optionSchema with additionalProperties true', { optionSchema: { type: 'object', additionalProperties: true } }),
+  ];
+
+  // The control of the rows above: the well-formed values they are cut from load.
+  test('a well-formed spec with null items, examples and option properties load', () => {
+    const changes: Fields[] = [
+      { spec },
+      { examples: [example, { ...without(example, 'input'), files: { 'a.css': 'a {}\n', 'index.html': null }, count: 0 }] },
+      { optionSchema: schema({ extra: { type: 'array', items: { type: 'string' } } }) },
+      { optionSchema: { type: 'object', additionalProperties: false } },
+    ];
+    for (const change of changes) registryIn(loadRegistry(failing('css.json', edited('css.json', firstRule(change)))));
+  });
+
+  // C1-2: the category header must be the one of the file name.
+  const headers: [string, string, Edit][] = CATEGORIES.flatMap((category) =>
+    [CATEGORIES.find((c) => c !== category), undefined, 1].map(
+      (value) => [`${category}.json with category ${JSON.stringify(value)}`, `${category}.json`, (c: Fields) => ({ ...c, category: value })] as [string, string, Edit],
+    ),
+  );
+
+  for (const [name, file, edit] of [...malformed, ...nested, ...headers]) {
     test(`${name} is one kumito/internal, returned by validate and never thrown`, () => {
       const broken = loadRegistry(failing(file, edited(file, edit)));
       fault(broken, 'kumito/internal');
