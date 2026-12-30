@@ -40,12 +40,14 @@
  *   content stay whatever their category: js/entry-policy is decided by file name and
  *   configuration alone, so it is reported beside files/utf8, and alone while that
  *   detector is pending.
- *   A css/syntax file loses every other css.json rule (its a11y/* too); a js/syntax file
- *   every other js.json rule. A .js file that fails the script parse but parses as a
- *   module with an import or export declaration keeps only js/no-import of the js.json
- *   content rules; js/entry-policy and js/page-allow-valid are never excluded. Other
- *   categories still run and read the text, in `file` and `once` scope alike.
- *   A file with a files/junk finding loses its other files/* findings.
+ *   A css/syntax file loses every other css.json rule (its a11y/* too). A js/syntax file
+ *   loses every other js.json rule except js/entry-policy and js/page-allow-valid, which
+ *   the catalog leaves unaffected. A .js file that fails the script parse but parses as a
+ *   module with an import or export declaration has no js/syntax finding and keeps only
+ *   js/no-import and those same two js.json rules. Other categories still run and read the
+ *   text, in `file` and `once` scope alike.
+ *   A file with a files/junk finding loses its other files/* findings, upstream ones
+ *   included.
  * - R-6 (blocked page): a composition-preventing core/* finding (no-outer-layout,
  *   outer-layout-document, slot-count, title-template, include-syntax, include-missing,
  *   include-cycle, page-document, missing-title, duplicate-title) on the page or one of

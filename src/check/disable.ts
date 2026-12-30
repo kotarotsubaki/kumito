@@ -15,8 +15,11 @@
  *   are a valid comment's file and target line and its rule is listed; later locations
  *   never count. Hit + approval equal on (file = srcDir/path, rule, reason, hash) ->
  *   removed; hit without approval -> the same diagnostic with severity
- *   `pending-approval` and `approval`. One approval covers every identical (comment,
- *   target line) pair of a file; approvals are per rule.
+ *   `pending-approval` and `approval` = { file: project-root-relative, rule: the
+ *   diagnostic's rule, reason: the comment's trimmed reason, hash: approvalHash }. Pasting
+ *   that object unchanged into the config's `approvals` approves the violation (SPEC-44).
+ *   One approval covers every identical (comment, target line) pair of a file; approvals
+ *   are per rule.
  * - A-3 (added, after A-2, each skipped only when its resolved level is null):
  *   site/disable-unused per (valid comment, listed rule) with no hit, also when that rule
  *   is off (stage source); site/disable-reason-length per valid comment whose trimmed

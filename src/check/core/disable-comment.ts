@@ -14,7 +14,9 @@
  *   class C and not repeated; a target line (first later line with non-whitespace) exists
  *   and no candidate comment, valid or not, starts on it, including one that ends later.
  * - DC-2 (post): exactly one diagnostic per invalid candidate, anchored at the comment
- *   start, stage source, however many conditions fail. Other comments give nothing.
+ *   start, stage source, however many conditions fail. Its message names the first
+ *   condition that failed in the validator's own order; callers must not rely on which one
+ *   that is (catalog). Other comments give nothing.
  * - DC-3 (failure): an invalid candidate has no effect at all: it suppresses, counts and
  *   matches nothing, and violations of the rules it names remain errors.
  * - DC-4 (malformed HTML): what parse5 turns into a comment is judged like any other. So
