@@ -22,7 +22,7 @@ Node.js 24.15 or later and pnpm (the exact version is the `packageManager` field
 - Dependencies are fixed in `package.json`. Do not add or change a dependency; if you need one, stop and report it on the issue as a gap. The packages that influence verdicts (`html-validate`, `stylelint`, `postcss`, `css-tree`, `postcss-selector-parser`, `acorn`, `web-features`, `parse5`) are pinned to the exact versions recorded in `catalog/meta.json`; `test/repository.test.ts` checks that the two agree.
 - HTTP uses `node:http`; hashing uses `node:crypto`. Do not add ajv or another JSON Schema validator at run time (`ajv` is a test-only devDependency).
 - Every build is a full build: no incremental builds, caches or parallelization.
-- `catalog/*.json` is the published rule catalog and is supplied by the maintainers. Read it; never edit it. Rules exist only if they are in the catalog; do not add rules or rule ids. If an example in the catalog disagrees with the implementation, change neither silently: report it on the unit's issue.
+- `catalog/*.json` is the published rule catalog and is supplied by the maintainers. Read it; never edit it. Rules exist only if they are in the catalog; do not add rules or rule ids. If an example in the catalog disagrees with the implementation, change neither silently: report it in the pull request description when opening the pull request.
 - Shared types live in `src/types.ts` and do not change after the foundation unit. If a change is needed, stop and report it on the issue as a gap.
 
 ## Units
