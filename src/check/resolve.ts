@@ -91,8 +91,9 @@ function validType(value: unknown, type: unknown): boolean {
  * Pre: `schema` passed registry.ts G-5, so it holds only the 13 supported keywords.
  * Post: the draft 2020-12 verdict, equal to the shipped Schema's. minLength and pattern
  * constrain only strings, minimum and maximum only numbers, minItems, uniqueItems and items
- * only arrays, properties and additionalProperties only objects; a value of another type
- * passes them and is rejected by `type` alone. Lengths count code points.
+ * only arrays, properties and additionalProperties only objects; they do not apply to a
+ * value of another type, which `type`, `enum` or `anyOf` may still reject. Lengths count
+ * code points.
  */
 function validSchema(value: unknown, schema: Record<string, unknown>): boolean {
   if (!validType(value, schema.type)) return false;

@@ -26,8 +26,9 @@
  *   error, unless it parses as a module with an
  *   import or export declaration (a module-only file without one, e.g. top-level await,
  *   is a js/syntax file). This holds while the css/syntax and js/syntax detectors are
- *   pending; the runner additionally skips every file they report. The content of a CSS
- *   source-map comment never changes the result.
+ *   pending; the runner additionally skips every file they report. A CSS source-map
+ *   comment is scanned like any other comment: whether its map can be read never decides
+ *   whether the file parses or whether the other comments are reported.
  * - C-4 (failure): any other parser exception, such as acorn running out of stack, is
  *   rethrown and ends the run as kumito/internal (engine.ts R-9). It must not look like
  *   "no comments", which would hide directives and orphan their approvals.

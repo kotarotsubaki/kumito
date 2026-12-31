@@ -58,13 +58,14 @@ export type Detector = {
  * Pre: `spans` belong to the composition whose html `start`/`end` (UTF-16, end exclusive)
  * index.
  * Post: the source position first, then the include calls, innermost first (SPEC-28), of
- * - the narrowest span containing the range; else
- * - the narrowest span containing `start`, when every span the range covers has the same
- *   file and include chain. Closing tags have no span, so a serialized element range ends
- *   outside every span; it is located where it begins. What follows the range plays no
- *   role: the last paragraph of a page maps to the page although layout markup comes next.
- * Failure: throws when no span contains `start`, or when the covered spans come from
- * different sources; it never guesses a location.
+ * - the narrowest span containing the whole range, whatever other spans the range covers;
+ * - only when no span contains the whole range, the narrowest span containing `start`,
+ *   provided every span the range covers has the same file and include chain. Closing tags
+ *   have no span, so a serialized element range may extend past its opening-tag span; it is
+ *   located where it begins. What follows the range plays no role: the last paragraph of a
+ *   page maps to the page although layout markup comes next.
+ * Failure: when no span contains the whole range, throws if no span contains `start` or if
+ * the covered spans come from different sources; it never guesses a location.
  */
 export function locateComposed(spans: OriginSpan[], start: number, end: number): Location[] {
   let found: OriginSpan | undefined;
