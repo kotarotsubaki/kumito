@@ -15,9 +15,9 @@
  *   level name; a valid `level` of an object; else the axis level. Level null also when
  *   the catalog default of that level is null. Options = defaults of the level overlaid
  *   with the valid options of the object: object values merge key by key, arrays and
- *   scalars replace. An invalid part is skipped so the rest still resolves. The entry of
- *   a rule with an invalid value or `level` is a placeholder: callers use `resolved` only
- *   when there are no defects.
+ *   scalars replace. An invalid part is skipped so the rest still resolves against the
+ *   axis fallback, but an invalid value or `level` never enables level-dependent checks.
+ *   Callers use `resolved` only when there are no defects.
  * - V-2 (defects): each is configInvalid with a message starting with the key path.
  *   `rules["id"]`: unknown ID; class L (also `"off"`); value not `"off"`, a level name or
  *   a plain object; invalid `level`; a level name or any object (also `{}`) while the
@@ -69,6 +69,11 @@ function level(value: unknown): value is Level {
   return typeof value === 'string' && LEVELS.includes(value as Level);
 }
 
+function validLevelSetting(value: unknown): boolean {
+  return value === 'off' || level(value) ||
+    (object(value) && (!Object.hasOwn(value, 'level') || level(value.level)));
+}
+
 function axisLevel(config: EffectiveConfig, entry: RegistryEntry): Level {
   const axis = entry.def.axis;
   return axis === null ? 'standard' : (config.levels[axis] ?? PRESETS[config.preset][axis]);
@@ -95,15 +100,17 @@ function validType(value: unknown, type: unknown): boolean {
  * value of another type, which `type`, `enum` or `anyOf` may still reject. Lengths count
  * code points.
  */
-function validSchema(value: unknown, schema: Record<string, unknown>): boolean {
+export function validSchema(value: unknown, schema: Record<string, unknown>): boolean {
   if (!validType(value, schema.type)) return false;
   if (Array.isArray(schema.enum) && !schema.enum.some((choice) => choice === value)) return false;
   if (Array.isArray(schema.anyOf) && !schema.anyOf.some((part) => validSchema(value, part as Record<string, unknown>))) return false;
-  if (typeof schema.minLength === 'number' && (typeof value !== 'string' || [...value].length < schema.minLength)) return false;
-  if (typeof schema.minimum === 'number' && (typeof value !== 'number' || value < schema.minimum)) return false;
-  if (typeof schema.maximum === 'number' && (typeof value !== 'number' || value > schema.maximum)) return false;
-  if (typeof schema.pattern === 'string') {
-    if (typeof value !== 'string' || !new RegExp(schema.pattern, 'u').test(value)) return false;
+  if (typeof value === 'string') {
+    if (typeof schema.minLength === 'number' && [...value].length < schema.minLength) return false;
+    if (typeof schema.pattern === 'string' && !new RegExp(schema.pattern, 'u').test(value)) return false;
+  }
+  if (typeof value === 'number') {
+    if (typeof schema.minimum === 'number' && value < schema.minimum) return false;
+    if (typeof schema.maximum === 'number' && value > schema.maximum) return false;
   }
   if (Array.isArray(value)) {
     if (typeof schema.minItems === 'number' && value.length < schema.minItems) return false;
@@ -131,7 +138,7 @@ function validSchema(value: unknown, schema: Record<string, unknown>): boolean {
  * Post: false only when a `/.../` value of `pattern` or a string in `extraPatterns` does not
  * compile. A wrong type is left to validSchema. Never throws.
  */
-function validPatternOption(name: string, value: unknown): boolean {
+export function validPatternOption(name: string, value: unknown): boolean {
   try {
     if (name === 'pattern' && typeof value === 'string' && value.startsWith('/')) compilePattern(value);
     if (name === 'extraPatterns' && Array.isArray(value)) {
@@ -167,8 +174,8 @@ function configuredResolved(
   const path = `rules[${JSON.stringify(entry.def.id)}]`;
   let selected = axisLevel(config, entry);
   let specified = true;
+  let levelKnown = true;
   let optionsValue: Record<string, unknown> | undefined;
-  let validateOptions = true;
 
   if (value === 'off') {
     return { def: entry.def, level: null, options: {} };
@@ -179,22 +186,23 @@ function configuredResolved(
     if (Object.hasOwn(value, 'level')) {
       if (level(value.level)) selected = value.level;
       else {
-        validateOptions = false;
+        levelKnown = false;
         defects.push(configInvalid(`${path}: level must be relaxed, standard or strict`));
       }
     }
   } else {
     specified = false;
+    levelKnown = false;
     defects.push(configInvalid(`${path}: expected "off", a level name or an options object`));
   }
 
   const defaults = entry.def.defaults[selected];
-  if (specified && defaults === null) {
+  if (specified && levelKnown && defaults === null) {
     defects.push(configInvalid(`${path}: the selected level is not enabled by the catalog`));
   }
 
   const resolved: Options = defaults === null ? {} : structuredClone(defaults);
-  if (optionsValue !== undefined && (validateOptions || defaults !== null)) {
+  if (optionsValue !== undefined) {
     const schema = entry.def.optionSchema as Record<string, unknown>;
     const properties = object(schema.properties) ? schema.properties : {};
     for (const name of Object.keys(optionsValue)) {
@@ -205,15 +213,32 @@ function configuredResolved(
         defects.push(configInvalid(`${optionPath}: unknown option`));
         continue;
       }
-      if (defaults !== null && !Object.hasOwn(defaults, name)) {
-        defects.push(configInvalid(`${optionPath}: option is not used at the selected level`));
-        continue;
+
+      const optionSchema = properties[name] as Record<string, unknown>;
+      let reported = false;
+      if (object(option) && object(optionSchema.properties)) {
+        const nestedProperties = optionSchema.properties;
+        for (const nestedName of Object.keys(option)) {
+          const nestedSchema = nestedProperties[nestedName];
+          const known = Object.hasOwn(nestedProperties, nestedName);
+          if ((!known && optionSchema.additionalProperties === false) ||
+            (known && (!object(nestedSchema) || !validSchema(option[nestedName], nestedSchema)))) {
+            defects.push(configInvalid(`${optionPath}.${nestedName}: value does not match the catalog option schema`));
+            reported = true;
+          }
+        }
       }
-      if (!validSchema(option, properties[name] as Record<string, unknown>) || !validPatternOption(name, option)) {
+      if ((!validSchema(option, optionSchema) || !validPatternOption(name, option)) && !reported) {
         defects.push(configInvalid(`${optionPath}: value does not match the catalog option schema`));
-        continue;
+        reported = true;
       }
-      if (defaults !== null) resolved[name] = mergeOption(resolved[name], option);
+
+      const used = defaults !== null && Object.hasOwn(defaults, name);
+      if (levelKnown && defaults !== null && !used) {
+        defects.push(configInvalid(`${optionPath}: option is not used at the selected level`));
+      } else if (defaults !== null && !reported && (!levelKnown || used)) {
+        resolved[name] = mergeOption(resolved[name], option);
+      }
     }
   }
   return { def: entry.def, level: defaults === null ? null : selected, options: resolved };
@@ -239,7 +264,8 @@ export function evaluate(registry: Registry, config: EffectiveConfig): Evaluatio
     resolved.set(id, configuredResolved(config, entry, config.rules[id], defects));
   }
 
-  if (resolved.get('html/lang')?.level === 'strict' && config.lang === null) {
+  const langLevelKnown = !Object.hasOwn(config.rules, 'html/lang') || validLevelSetting(config.rules['html/lang']);
+  if (langLevelKnown && resolved.get('html/lang')?.level === 'strict' && config.lang === null) {
     defects.push(configInvalid('lang: required when html/lang resolves to strict'));
   }
   for (let index = 0; index < config.approvals.length; index += 1) {

@@ -74,12 +74,17 @@ export function scanDisableFile(
       : comment.raw.startsWith('/*') && comment.raw.endsWith('*/');
     const known = rules.length > 0 && new Set(rules).size === rules.length && rules.every((id) => registry.get(id)?.def.stop === 'C');
     const stacked = targetIndex !== null && nextCandidates[index] === targetIndex + 1;
-    const valid = delimiters && !comment.raw.includes('\n') && match !== null && reason !== '' && known &&
-      lines[sourceLine]?.trim() === comment.raw && targetText !== null && !stacked;
-    if (!valid) {
+    const problem = !delimiters ? 'The directive delimiters are invalid.' :
+      comment.raw.includes('\n') ? 'The directive must fit on one line.' :
+        lines[sourceLine]?.trim() !== comment.raw ? 'The directive must be on a line by itself.' :
+          match === null ? 'The directive does not match the required form.' :
+            reason === '' ? 'The directive reason is empty.' :
+              !known ? 'The directive rule IDs are invalid.' :
+                targetText === null || stacked ? 'The directive has no usable target line.' : null;
+    if (problem !== null) {
       result.diagnostics.push({
         ruleId: 'core/disable-comment', severity: 'error', stage: 'source',
-        message: 'The directive does not satisfy the catalog form and target requirements.',
+        message: problem,
         locations: [{ file: `${config.srcDir}/${file.path}`, start: comment.startPosition, end: comment.endPosition }],
         actual: null, expected: null, fix: null,
       });

@@ -130,12 +130,11 @@ function plain(finding: Finding): Diagnostic {
   return diagnostic;
 }
 
-function mergeFindings(findings: Finding[], registry: Registry): Diagnostic[] {
+function mergeFindings(findings: Finding[]): Diagnostic[] {
   const output: Diagnostic[] = [];
   const groups = new Map<string, Finding[]>();
   for (const finding of findings) {
-    const pageScope = registry.get(finding.ruleId)?.detector?.scope === 'page';
-    if (finding.page === undefined || (!pageScope && finding.stage !== 'composed' && finding.stage !== 'site')) {
+    if (finding.page === undefined || (finding.stage !== 'composed' && finding.stage !== 'site')) {
       output.push(plain(finding));
       continue;
     }
@@ -325,7 +324,7 @@ export async function runChecks(input: RunChecksInput, loaded: Loaded = packaged
       for (const diagnostic of scanned.diagnostics) foundation.push(diagnostic);
       for (const diagnostic of foreignDirectives(file, input.config, comments)) foundation.push(diagnostic);
     }
-    const merged = mergeFindings(withoutJunk, registry);
+    const merged = mergeFindings(withoutJunk);
     for (const diagnostic of foundation) merged.push(diagnostic);
     const checked = applyDisables(merged, disables, input.config, registry);
     for (const diagnostic of orphanDiagnostics(input.config, disables)) checked.push(diagnostic);

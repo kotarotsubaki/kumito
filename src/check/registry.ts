@@ -40,10 +40,12 @@
  *     option named `level` (the registry adds that key).
  */
 
+import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import type { Axis, CheckStage, Diagnostic, Level, Options, RuleDef, Stop } from '../types.ts';
 import { internalError, ioError } from '../config/diagnostics.ts';
 import type { Detector } from './detector.ts';
+import { validPatternOption, validSchema } from './resolve.ts';
 import { detectors as html } from './rules/html/index.ts';
 import { detectors as a11y } from './rules/a11y/index.ts';
 import { detectors as seo } from './rules/seo/index.ts';
@@ -93,6 +95,7 @@ const AXES = new Set(['html', 'a11y', 'seo', 'css', 'js', 'files', 'site']);
 const STAGES = new Set(['source', 'composed', 'site']);
 const STOPS = new Set(['L', 'C', 'O']);
 const LEVELS = ['relaxed', 'standard', 'strict'] as const;
+const REQUIRED_IDS_HASH = '27d51f455fffd8dee0ea8da6e19efdeaa431b4317ac4707c725051a3c2c95bfe';
 const DETECTED_ELSEWHERE = new Set([
   'files/symlink', 'files/name-chars', 'files/windows-reserved', 'files/reserved-dir',
   'files/error-page-place', 'files/parts-content', 'files/orphan-css', 'files/route-conflict',
@@ -179,9 +182,16 @@ function validateExample(example: unknown): void {
 }
 
 const SCHEMA_TYPES = new Set(['string', 'integer', 'number', 'boolean', 'array', 'object']);
+const SCHEMA_KEYWORDS = new Set([
+  'type', 'additionalProperties', 'properties', 'items', 'anyOf', 'enum', 'minimum',
+  'maximum', 'minLength', 'minItems', 'uniqueItems', 'pattern', 'description',
+]);
 
 function validateOptionSchema(schema: unknown, root = false): void {
   if (!object(schema)) throw new Error('catalog option schema is not an object');
+  for (const keyword of Object.keys(schema)) {
+    if (!SCHEMA_KEYWORDS.has(keyword)) throw new Error(`unsupported catalog option schema keyword: ${keyword}`);
+  }
   if (root && (schema.type !== 'object' || schema.additionalProperties !== false)) {
     throw new Error('catalog optionSchema must be a closed object schema');
   }
@@ -197,10 +207,12 @@ function validateOptionSchema(schema: unknown, root = false): void {
   }
   if (Object.hasOwn(schema, 'items')) validateOptionSchema(schema.items);
   if (Object.hasOwn(schema, 'anyOf')) {
-    if (!Array.isArray(schema.anyOf)) throw new Error('catalog option schema anyOf is not an array');
+    if (!Array.isArray(schema.anyOf) || schema.anyOf.length === 0) throw new Error('catalog option schema anyOf is not a non-empty array');
     for (const part of schema.anyOf) validateOptionSchema(part);
   }
-  if (Object.hasOwn(schema, 'enum') && !Array.isArray(schema.enum)) throw new Error('catalog option schema enum is not an array');
+  if (Object.hasOwn(schema, 'enum') && (!Array.isArray(schema.enum) || schema.enum.length === 0)) {
+    throw new Error('catalog option schema enum is not a non-empty array');
+  }
   for (const field of ['minimum', 'maximum']) {
     if (Object.hasOwn(schema, field) && (typeof schema[field] !== 'number' || !Number.isFinite(schema[field]))) {
       throw new Error(`catalog option schema ${field} is not a number`);
@@ -233,6 +245,23 @@ function validateRule(rule: CatalogRule): void {
     if (defaults !== null && !object(defaults)) throw new Error(`catalog defaults are not an object: ${rule.id} ${level}`);
   }
   validateOptionSchema(rule.optionSchema, true);
+  const optionSchema = rule.optionSchema as Record<string, unknown>;
+  if (object(optionSchema.properties) && Object.hasOwn(optionSchema.properties, 'level')) {
+    throw new Error('catalog option schema reserves the level key');
+  }
+  if ((rule.axis === null) !== rule.id.startsWith('core/')) {
+    throw new Error('catalog axis is null exactly for core/* rules');
+  }
+  for (const level of LEVELS) {
+    const defaults = rule.levels[level];
+    if (rule.stop === 'L' && (defaults === null || Object.keys(defaults).length > 0)) {
+      throw new Error(`class L rule must have empty defaults at ${level}`);
+    }
+    if (defaults !== null && (!validSchema(defaults, optionSchema) ||
+      Object.entries(defaults).some(([name, value]) => !validPatternOption(name, value)))) {
+      throw new Error(`catalog defaults do not match optionSchema: ${rule.id} ${level}`);
+    }
+  }
   if (typeof rule.summary !== 'string') throw new Error(`catalog summary is not a string: ${rule.id}`);
   validateSpec(rule.spec);
   if (!Array.isArray(rule.examples)) throw new Error(`catalog examples are not an array: ${rule.id}`);
@@ -263,8 +292,14 @@ export function buildRegistry(
       throw new Error(`catalog category is malformed: ${category}`);
     }
     for (const rule of catalog[category].rules) {
-      validateRule(rule);
-      if (registry.has(rule.id)) throw new Error(`duplicate catalog rule: ${rule.id}`);
+      try {
+        validateRule(rule);
+        if (registry.has(rule.id)) throw new Error(`duplicate catalog rule: ${rule.id}`);
+      } catch (error) {
+        const id = object(rule) && typeof rule.id === 'string' ? rule.id : '<unknown>';
+        const detail = error instanceof Error ? error.message : String(error);
+        throw new Error(`catalog/${category}.json ${id}: ${detail}`);
+      }
       const def: RuleDef = {
         id: rule.id,
         axis: rule.axis,
@@ -280,6 +315,10 @@ export function buildRegistry(
       directories.set(rule.id, directoryOf(rule, category));
     }
   }
+
+  const ids = [...registry.keys()].sort();
+  const digest = createHash('sha256').update(ids.join('\n')).digest('hex');
+  if (digest !== REQUIRED_IDS_HASH) throw new Error(`catalog rule IDs do not match the required set (${ids.length} IDs)`);
 
   const registered = new Set<string>();
   for (const axis of Object.keys(axisArrays) as Axis[]) {
@@ -331,9 +370,15 @@ export function loadRegistry(read: CatalogReader = (url) => readFileSync(url, 'u
       if (typeof pin !== 'string') throw new Error('meta.json dependency pins must be strings');
     }
     const meta = parsed as CatalogMeta;
-    const registry = buildRegistry(Object.fromEntries(entries) as Record<Category, Catalog>, {
-      html, a11y, seo, css, js, files, site,
-    });
+    let registry: Registry;
+    try {
+      registry = buildRegistry(Object.fromEntries(entries) as Record<Category, Catalog>, {
+        html, a11y, seo, css, js, files, site,
+      });
+    } catch (error) {
+      const detail = error instanceof Error ? error.message : String(error);
+      return { fault: internalError(`internal fault: ${detail}`) };
+    }
     return { registry, meta };
   } catch (error) {
     const code = typeof error === 'object' && error !== null && 'code' in error ? error.code : undefined;

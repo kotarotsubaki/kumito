@@ -79,13 +79,15 @@ export function locateComposed(spans: OriginSpan[], start: number, end: number):
   // A serialized range can include closing tags, which have no spans of their own. Accept
   // it only when every covered span has the same source.
   const source = (span: OriginSpan) => JSON.stringify([span.origin.file, span.origin.includeChain]);
-  const first = spans.find((span) => span.start <= start && span.end > start);
-  if (first !== undefined) {
-    const boundary = spans.find((span) => span.start === end && source(span) === source(first));
-    const covered = spans.filter((span) => span.start >= first.start && span.start < end);
-    if (boundary !== undefined && covered.every((span) => source(span) === source(first))) {
-      return locationsOf(first.origin);
+  let first: OriginSpan | undefined;
+  for (const span of spans) {
+    if (span.start <= start && span.end > start && (first === undefined || span.end - span.start < first.end - first.start)) {
+      first = span;
     }
+  }
+  if (first !== undefined) {
+    const covered = spans.filter((span) => span.start < end && span.end > start);
+    if (covered.every((span) => source(span) === source(first))) return locationsOf(first.origin);
   }
   throw new Error(`no origin span contains ${start}..${end}`);
 }

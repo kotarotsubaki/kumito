@@ -170,9 +170,10 @@ export function scanComments(file: SourceFile): ScannedComment[] {
   let ranges: CommentRange[] | null = null;
   if (file.kind === 'css') {
     try {
-      postcss.parse(text);
-    } catch {
-      return [];
+      postcss.parse(text, { map: false });
+    } catch (error) {
+      if (error instanceof postcss.CssSyntaxError) return [];
+      throw error;
     }
     ranges = [];
     tokenize(text, (type, start, end) => {
