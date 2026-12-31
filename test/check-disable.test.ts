@@ -10,6 +10,7 @@ import { createHash } from 'node:crypto';
 import { readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, test } from 'node:test';
+import postcss from 'postcss';
 import { scanComments } from '../src/check/comments.ts';
 import type { Detector } from '../src/check/detector.ts';
 import { approvalHash } from '../src/check/disable.ts';
@@ -18,7 +19,7 @@ import { outcomeOf } from '../src/config/diagnostics.ts';
 import { positionsOf } from '../src/config/position.ts';
 import type { Approval, Diagnostic, SourceFile, SourceKind } from '../src/types.ts';
 import {
-  RULES, finding, inputOf, ofRule, project, registryOf, run, runAt, table, textDetector, textLocation,
+  RULES, finding, inputOf, jsSyntax, ofRule, project, registryOf, run, runAt, table, textDetector, textLocation,
   HTML_KINDS, type Files,
 } from './helpers/check.ts';
 import { at } from './helpers/compose.ts';
@@ -484,6 +485,24 @@ describe('which files and comments are scanned', () => {
     });
   }
 
+  // S1-6: a module without import or export counts as not parsing, so it is not scanned.
+  const scripts = { globalJs: ['app.js'] };
+  test('// jslint before a top-level await: no directive finding while js/syntax is pending (S1-6)', async (t) => {
+    assert.deepEqual(await run(t, { files: { 'app.js': '// jslint\nawait task();\n' }, config: scripts }), []);
+  });
+
+  test('// jslint before a top-level await: only one js/syntax when it is registered (S1-6)', async (t) => {
+    const found = await run(t, { files: { 'app.js': '// jslint\nawait task();\n' }, config: scripts, detectors: [jsSyntax()] });
+    assert.deepEqual(table(found), ['js/syntax @ src/app.js']);
+  });
+
+  for (const [name, detectors] of [['pending', []], ['registered', [jsSyntax()]]] as const) {
+    test(`control: // jslint before export {} is one core/foreign-directive, js/syntax ${name} (S1-6)`, async (t) => {
+      const found = await run(t, { files: { 'app.js': '// jslint\nexport {}\n' }, config: scripts, detectors: [...detectors] });
+      assert.deepEqual(table(found), ['core/foreign-directive @ src/app.js']);
+    });
+  }
+
   test('a JS module with an import is scanned', async (t) => {
     const found = await run(t, { files: { 'app.js': '// jshint\nimport a from "./b.js";\n' }, config: { globalJs: ['app.js'] } });
     assert.equal(ofRule(found, 'core/foreign-directive').length, 1);
@@ -512,6 +531,97 @@ describe('a JavaScript parser failure on valid source is never a silent pass (SP
   test('a real syntax error is not an internal fault', async (t) => {
     const found = await run(t, { files: { 'app.js': '// jslint\na +;\n' }, config: { globalJs: ['app.js'] } });
     assert.deepEqual(ofRule(found, 'kumito/internal'), []);
+  });
+});
+
+// REQ-034: whether CSS parses, and which comments it holds, never depends on its source map.
+describe('a CSS source-map comment changes no comment check (REQ-034)', () => {
+  const MAPS = [
+    'data:application/json;charset=bogus,{}',
+    'data:application/json;charset=utf-16;base64,e30=',
+    'data:application/json,{bad',
+    'data:application/json,%E0%A4%A',
+    'data:text/plain,x',
+    'data:application/json,{}',
+  ];
+  const map = (value: string) => `/*# sourceMappingURL=${value} */\n`;
+  const comment = '/* kumito-disable-next-line css/no-important -- the vendor widget forces it */';
+  const target = 'a { color: red !important; }';
+
+  for (const value of MAPS) {
+    test(`both comment checks still report with the map ${value}`, async (t) => {
+      const css = `/* jslint */\n/* kumito-disable foo */\nbody { margin: 0; }\n${map(value)}`;
+      const found = await run(t, { files: { 'global.css': css } });
+      assert.deepEqual(found.map((d) => [d.ruleId, d.severity, d.locations[0]?.file, d.locations[0]?.start]), [
+        ['core/foreign-directive', 'error', 'src/global.css', { line: 1, column: 1 }],
+        ['core/disable-comment', 'error', 'src/global.css', { line: 2, column: 1 }],
+      ]);
+    });
+
+    test(`an approved disable comment still suppresses, without an orphan, with the map ${value}`, async (t) => {
+      const approvals = [{ file: 'src/global.css', rule: 'css/no-important', reason: 'the vendor widget forces it', hash: approvalHash(comment, target) }];
+      const found = await run(t, { files: { 'global.css': `${comment}\n${target}\n${map(value)}` }, config: { approvals }, detectors: [important] });
+      assert.deepEqual(found, []);
+    });
+  }
+
+  test('control: a CSS syntax error still gives no comments and no fault', async (t) => {
+    const css = `/* jslint */\n/* kumito-disable foo */\n.a { color: red;\n${map(MAPS[0] as string)}`;
+    assert.deepEqual(await run(t, { files: { 'global.css': css } }), []);
+  });
+
+  const sheet = (text: string): SourceFile => ({ path: 'a.css', kind: 'css', outPath: null, bytes: new TextEncoder().encode(text), text });
+
+  test('the map comment is scanned like any other comment', () => {
+    const last = `/*# sourceMappingURL=${MAPS[0]} */`;
+    assert.deepEqual(scanComments(sheet(`/* a */\na {}\n${last}\n`)).map((c) => c.raw), ['/* a */', last]);
+  });
+
+  // REQ-034, SPEC-31: a parser failure that is not a syntax error must not look like "no comments".
+  test('a postcss failure that is not a syntax error is kumito/internal, not an empty scan', async (t) => {
+    const input = await inputOf(project(t, { 'global.css': '/* jslint */\nbody { margin: 0; }\n' }));
+    t.mock.method(postcss, 'parse', () => {
+      throw new TypeError('parser bug');
+    });
+    assert.throws(() => scanComments(sheet('/* jslint */\n')), /parser bug/);
+    const found = await runChecks(input, { registry: registryOf() });
+    assert.deepEqual(found.map((d) => [d.ruleId, d.severity, d.stage]), [['kumito/internal', 'error', 'runtime']]);
+    assert.equal(outcomeOf(found, false), 'error');
+  });
+});
+
+// S1-4: the catalog names the first failed condition in the message. The wording is free.
+describe('core/disable-comment names the condition that failed (S1-4)', () => {
+  const tail = `html/no-empty-href -- ${REASON}`;
+  const conditions: [string, string[]][] = [
+    ['delimiters', [`<!kumito-disable-next-line ${tail}>`, TARGET]],
+    ['one line', [`<!--\nkumito-disable-next-line ${tail}\n-->`, TARGET]],
+    ['own line', [`<p>x</p> <!-- kumito-disable-next-line ${tail} -->`, TARGET]],
+    ['form', ['<!-- kumito-disable foo -->', TARGET]],
+    ['empty reason', ['<!-- kumito-disable-next-line html/no-empty-href -- -->', TARGET]],
+    ['unknown rule ID', [`<!-- kumito-disable-next-line css/no-such-rule -- ${REASON} -->`, TARGET]],
+    ['no target line', [`<!-- kumito-disable-next-line ${tail} -->`]],
+  ];
+
+  async function only(t: Context, files: Files): Promise<string> {
+    const found = await run(t, { files });
+    assert.deepEqual(brief(found), ['core/disable-comment error']);
+    const [d] = found as [Diagnostic];
+    assert.match(d.message, /[A-Za-z]{2}/);
+    assert.ok(d.fix === null || !/\boff\b|disabl/i.test(d.fix), d.fix ?? '');
+    return d.message;
+  }
+
+  test('seven failed conditions give seven different messages', async (t) => {
+    const messages: string[] = [];
+    for (const [, lines] of conditions) messages.push(await only(t, { 'index.html': index(...lines) }));
+    assert.equal(new Set(messages).size, conditions.length, conditions.map(([name], i) => `${name}: ${messages[i]}`).join('\n'));
+  });
+
+  test('in CSS, an unknown rule ID and a missing target line read differently', async (t) => {
+    const unknown = await only(t, { 'global.css': `/* kumito-disable-next-line css/no-such-rule -- ${REASON} */\na { margin: 0; }\n` });
+    const noTarget = await only(t, { 'global.css': `a { margin: 0; }\n/* kumito-disable-next-line css/no-important -- ${REASON} */\n` });
+    assert.notEqual(unknown, noTarget);
   });
 });
 

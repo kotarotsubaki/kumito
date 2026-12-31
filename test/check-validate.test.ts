@@ -1,8 +1,12 @@
 /* TEST-26, TEST-29 (SPEC-33, SPEC-38; REQ-008, REQ-010 to REQ-013): validateRuleConfig. */
 
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import { describe, test } from 'node:test';
+import { Ajv2020 } from 'ajv/dist/2020.js';
 import { validateRuleConfig } from '../src/check/index.ts';
+import { loadRegistry, type Loaded } from '../src/check/registry.ts';
+import { validate } from '../src/check/resolve.ts';
 import { configInvalid, outcomeOf } from '../src/config/diagnostics.ts';
 import type { Approval, EffectiveConfig } from '../src/types.ts';
 import { RULES, deepFreeze, effective } from './helpers/check.ts';
@@ -207,6 +211,93 @@ describe('approvals name a class C rule (REQ-013)', () => {
   test('the index of the offending approval is reported', () => {
     rejects({ approvals: [APPROVAL, { ...APPROVAL, rule: 'x/y' }] }, 'approvals[1].rule');
   });
+});
+
+// REQ-035: every defect of one entry is reported, and nothing is claimed about a level that is invalid.
+describe('no defect hides another (REQ-035)', () => {
+  /** The key path of every defect: the message up to its first ": ". */
+  const paths = (overrides: Overrides) => defects(overrides).map((d) => d.message.split(': ')[0] as string).sort();
+  const axis = (name: string, level: string) => ({ levels: { [name]: level } as EffectiveConfig['levels'] });
+  const TYPE = key('css/no-qualified-type');
+  const UNUSED = key('css/unused-class');
+  const META = key('seo/meta-description');
+  const SIZE = key('files/max-size');
+
+  const cases: [string, Overrides, string[]][] = [
+    ...['standard', 'relaxed', 'strict'].map((level): [string, Overrides, string[]] => [
+      `an invalid level and an unknown option, css ${level}`,
+      { ...axis('css', level), rules: { 'css/no-qualified-type': { level: 'bogus', typo: true } } },
+      [TYPE, `${TYPE}.typo`],
+    ]),
+    ...['relaxed', 'standard'].map((level): [string, Overrides, string[]] => [
+      `an invalid level and a mistyped option, css ${level}`,
+      { ...axis('css', level), rules: { 'css/unused-class': { level: 'bogus', allow: 'x' } } },
+      [UNUSED, `${UNUSED}.allow`],
+    ]),
+    ['an invalid level claims nothing about an unused option', { ...axis('seo', 'standard'), rules: { 'seo/meta-description': { level: 'bogus', min: 5 } } }, [META]],
+    ['an invalid level and an unused, mistyped option', { ...axis('seo', 'standard'), rules: { 'seo/meta-description': { level: 'bogus', min: 'x' } } }, [META, `${META}.min`]],
+    ['an unused option that is also mistyped', { rules: { 'seo/meta-description': { level: 'standard', min: 'x' } } }, [`${META}.min`, `${META}.min`]],
+    ['css/unit pxAllow unused at standard and mistyped', { rules: { 'css/unit': { level: 'standard', pxAllow: 1 } } }, [`${key('css/unit')}.pxAllow`, `${key('css/unit')}.pxAllow`]],
+    ['two bad keys of an object option', { rules: { 'files/max-size': { max: { html: 'x', nope: 1 } } } }, [`${SIZE}.max.html`, `${SIZE}.max.nope`]],
+    [
+      'an invalid level and two bad keys of an object option',
+      { rules: { 'files/max-size': { level: 'bogus', max: { html: -1, css: 'x' } } } },
+      [SIZE, `${SIZE}.max.css`, `${SIZE}.max.html`],
+    ],
+    [
+      'an unknown ID next to another defective entry',
+      { rules: { 'css/no-qualified-type': { level: 'bogus', typo: true }, 'x/y': 'off' } },
+      [TYPE, `${TYPE}.typo`, key('x/y')],
+    ],
+    ['an invalid object level does not make html/lang strict', { levels: { html: 'strict' }, lang: null, rules: { 'html/lang': { level: 'bogus' } } }, [key('html/lang')]],
+    ['an invalid value does not make html/lang strict', { levels: { html: 'strict' }, lang: null, rules: { 'html/lang': 'loud' } }, [key('html/lang')]],
+  ];
+  for (const [name, overrides, expected] of cases) {
+    test(name, () => {
+      assert.deepEqual(paths(overrides), [...expected].sort());
+    });
+  }
+});
+
+// S1-8: Schema and runtime agree. A keyword for one type says nothing about a value of another.
+describe('the option validator follows draft 2020-12 for values of other types (S1-8)', () => {
+  /** The shipped registry with `fragment` as the schema of css/no-important `max`, default 5. */
+  function withFragment(fragment: object): Loaded {
+    const loaded = loadRegistry((url) => {
+      const text = readFileSync(url, 'utf8');
+      if (!url.pathname.endsWith('/css.json')) return text;
+      const parsed = JSON.parse(text) as { rules: { id: string; levels: unknown; optionSchema: unknown }[] };
+      const rule = parsed.rules.find((r) => r.id === 'css/no-important');
+      assert.ok(rule);
+      rule.levels = { relaxed: { max: 5 }, standard: { max: 5 }, strict: { max: 5 } };
+      rule.optionSchema = { type: 'object', properties: { max: fragment }, additionalProperties: false };
+      return JSON.stringify(parsed);
+    });
+    assert.ok('registry' in loaded, 'the catalog with this fragment loads');
+    return loaded;
+  }
+
+  const rows: [object, [unknown, boolean][]][] = [
+    [{ minimum: 1 }, [['abc', true], [true, true], [null, true], [[], true], [{}, true], [1, true], [0, false]]],
+    [{ maximum: 10 }, [['abc', true], [[11], true], [10, true], [11, false]]],
+    [{ minLength: 3 }, [[1, true], [['a'], true], ['abc', true], ['ab', false], ['😀😀', false]]],
+    [{ pattern: '^a' }, [[7, true], [['b'], true], ['a', true], ['b', false]]],
+    [{ minItems: 2 }, [['x', true], [{}, true], [[1, 2], true], [[1], false]]],
+    [{ uniqueItems: true }, [['aa', true], [{ a: 1 }, true], [[1, 2], true], [[1, 1], false]]],
+    [{ items: { type: 'string' } }, [['x', true], [{ a: 1 }, true], [['a'], true], [[1], false]]],
+    [{ properties: { a: { type: 'string' } } }, [['x', true], [[1], true], [{ a: 'x' }, true], [{ a: 1 }, false]]],
+    [{ additionalProperties: false }, [[6, true], [[1], true], [{}, true], [{ a: 1 }, false]]],
+    [{ anyOf: [{ minimum: 10 }, { type: 'integer' }] }, [['abc', true], [11.5, true], [1.5, false]]],
+  ];
+  for (const [fragment, values] of rows) {
+    for (const [value, valid] of values) {
+      test(`${JSON.stringify(fragment)} with ${JSON.stringify(value)}: ${valid ? 'accepted' : 'rejected'}`, () => {
+        assert.equal(new Ajv2020({ strict: false }).compile(fragment)(value), valid, 'control: the draft verdict');
+        const config = effective({ rules: { 'css/no-important': { max: value } } as never });
+        assert.equal(validate(withFragment(fragment), config).length === 0, valid);
+      });
+    }
+  }
 });
 
 describe('several defects, order and purity', () => {

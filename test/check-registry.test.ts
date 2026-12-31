@@ -251,7 +251,7 @@ describe('catalog faults are returned, never thrown (SPEC-31)', () => {
         ['levels', { relaxed: null, standard: 1, strict: null }], ['levels', { relaxed: null, standard: null }],
         ['optionSchema', null], ['optionSchema', 'x'], ['summary', 1], ['examples', null],
       ] as const
-    ).map(([field, value]) => [`a rule whose ${field} is ${JSON.stringify(value)}`, 'css.json', firstRule({ [field]: value })] as [string, string, (parsed: Record<string, unknown>) => unknown]),
+    ).map(([field, value]) => [`a rule whose ${field} is ${JSON.stringify(value)}`, 'css.json', (c: Record<string, unknown>) => firstRule(field === 'optionSchema' ? { optionSchema: value, levels: { relaxed: {}, standard: {}, strict: {} } } : { [field]: value })(c)] as [string, string, (parsed: Record<string, unknown>) => unknown]),
   ];
   // C1-1: every nested value of a rule is checked, not only the outer containers.
   type Edit = (parsed: Record<string, unknown>) => unknown;
@@ -263,7 +263,10 @@ describe('catalog faults are returned, never thrown (SPEC-31)', () => {
   const example: Fields = { level: 'standard', file: 'index.html', input: '<p></p>\n', valid: true, note: 'Valid.' };
   const schema = (properties: unknown) => ({ type: 'object', properties, additionalProperties: false });
   const without = (value: Fields, key: string) => Object.fromEntries(Object.entries(value).filter(([k]) => k !== key));
-  const cssRule = (label: string, change: Fields): [string, string, Edit] => [label, 'css.json', firstRule(change)];
+  // A replaced optionSchema gets `{}` defaults, so only the schema itself can be at fault.
+  const NO_OPTIONS = { relaxed: {}, standard: {}, strict: {} };
+  const bare = (change: Fields): Fields => ('optionSchema' in change ? { levels: NO_OPTIONS, ...change } : change);
+  const cssRule = (label: string, change: Fields): [string, string, Edit] => [label, 'css.json', firstRule(bare(change))];
 
   const nested: [string, string, Edit][] = [
     cssRule('an empty spec', { spec: {} }),
@@ -309,7 +312,7 @@ describe('catalog faults are returned, never thrown (SPEC-31)', () => {
       { optionSchema: schema({ extra: { type: 'array', items: { type: 'string' } } }) },
       { optionSchema: { type: 'object', additionalProperties: false } },
     ];
-    for (const change of changes) registryIn(loadRegistry(failing('css.json', edited('css.json', firstRule(change)))));
+    for (const change of changes) registryIn(loadRegistry(failing('css.json', edited('css.json', firstRule(bare(change))))));
   });
 
   // C1-2: the category header must be the one of the file name.
@@ -328,6 +331,14 @@ describe('catalog faults are returned, never thrown (SPEC-31)', () => {
     });
   }
 
+  // S1-2: only a Node system error of the read is expected I/O; anything else it throws is not.
+  for (const name of [...CATEGORIES, 'meta']) {
+    test(`an unexpected reader exception without a code on ${name}.json is kumito/internal`, () => {
+      const message = fault(loadRegistry(failing(`${name}.json`, throwing(new TypeError('reader bug')))), 'kumito/internal');
+      assert.ok(message.includes(`${name}.json`), message);
+    });
+  }
+
   test('a fault is the only result of validate and runChecks, with outcome error; resolve throws', async (t) => {
     const broken = loadRegistry(failing('css.json', () => '{'));
     assert.ok('fault' in broken);
@@ -337,6 +348,143 @@ describe('catalog faults are returned, never thrown (SPEC-31)', () => {
     const input = await inputOf(project(t, { 'index.html': '<title>Home</title>\n<!-- htmlhint -->\n' }));
     assert.deepEqual(await runChecks(input, broken), [broken.fault]);
     assert.throws(() => resolve(broken, config));
+  });
+});
+
+/** `read` for loadRegistry: the shipped catalog with `edit` applied to one category file. */
+function catalogWith(category: (typeof CATEGORIES)[number], edit: (rules: CatalogRule[]) => CatalogRule[]) {
+  return (url: URL) => {
+    const text = readFileSync(url, 'utf8');
+    if (basename(url.pathname) !== `${category}.json`) return text;
+    const parsed = JSON.parse(text) as { rules: CatalogRule[] };
+    return JSON.stringify({ ...parsed, rules: edit(parsed.rules) });
+  };
+}
+
+/** Exactly one kumito/internal, no registry, returned as is by validate. */
+function assertInternal(value: Loaded, config = effective()): string {
+  assert.ok('fault' in value, 'expected a fault');
+  assert.ok(!('registry' in value), 'no registry next to a fault');
+  assert.deepEqual([value.fault.ruleId, value.fault.severity, value.fault.stage, value.fault.locations], ['kumito/internal', 'error', 'runtime', []]);
+  assert.deepEqual(validate(value, config), [value.fault]);
+  return value.fault.message;
+}
+
+// S1-3: a catalog that lost, renamed or gained a rule never loads as a smaller or other registry.
+describe('the registry never loads without a required rule', () => {
+  test('files/max-size removed: one kumito/internal, not "unknown rule" for a valid override', () => {
+    const broken = loadRegistry(catalogWith('files', (rules) => rules.filter((r) => r.id !== 'files/max-size')));
+    const config = effective({ rules: { 'files/max-size': { max: { html: 1 } } } });
+    assert.deepEqual(validate({ registry: registryIn(loadRegistry()) }, config), [], 'control: the override is valid');
+    assertInternal(broken, config);
+  });
+
+  for (const category of CATEGORIES) {
+    test(`${category}.json without its first rule is kumito/internal`, () => {
+      assertInternal(loadRegistry(catalogWith(category, (rules) => rules.slice(1))));
+    });
+
+    test(`${category}.json with no rules is kumito/internal`, () => {
+      assertInternal(loadRegistry(catalogWith(category, () => [])));
+    });
+  }
+
+  test('a renamed rule and an extra rule are kumito/internal', () => {
+    const rename = (rules: CatalogRule[]) => rules.map((r) => (r.id === 'css/no-important' ? { ...r, id: 'css/no-importan' } : r));
+    const extra = (rules: CatalogRule[]) => [...rules, { ...(rules[0] as CatalogRule), id: 'css/zz-extra', axis: 'css' as const }];
+    assertInternal(loadRegistry(catalogWith('css', rename)));
+    assertInternal(loadRegistry(catalogWith('css', extra)));
+  });
+
+  test('buildRegistry throws for a catalog with one rule less', () => {
+    control();
+    const catalog = readCatalog();
+    catalog.files.rules = catalog.files.rules.filter((r) => r.id !== 'files/max-size');
+    assert.throws(() => buildRegistry(catalog, emptyAxes()));
+  });
+});
+
+// REQ-032: a malformed entry is one kumito/internal that names the category file and the rule.
+describe('malformed catalog entries (REQ-032)', () => {
+  type Category = (typeof CATEGORIES)[number];
+  type Change = (rule: CatalogRule) => Record<string, unknown>;
+  type Row = [string, Category, string, Change];
+
+  const none = { relaxed: {}, standard: {}, strict: {} };
+  const closed = (properties: unknown) => ({ type: 'object', properties, additionalProperties: false });
+
+  /** An optionSchema fault on a rule whose defaults are all `{}`. */
+  const optionSchema = (name: string, schema: unknown): Row => [name, 'css', 'css/no-important', () => ({ levels: none, optionSchema: schema })];
+  const property = (name: string, fragment: unknown) => optionSchema(name, closed({ max: fragment }));
+  /** A level default the rule's own optionSchema rejects. */
+  const standard = (category: Category, id: string, value: unknown, level = 'standard'): Row => [
+    `${id} with the ${level} default ${JSON.stringify(value)}`, category, id, (rule) => ({ levels: { ...rule.levels, [level]: value } }),
+  ];
+
+  const rows: Row[] = [
+    property('an empty anyOf', { anyOf: [] }),
+    property('an empty anyOf inside items', { type: 'array', items: { anyOf: [] } }),
+    property('an empty anyOf inside anyOf', { anyOf: [{ anyOf: [] }] }),
+    property('an empty anyOf inside nested properties', closed({ inner: { anyOf: [] } })),
+    property('an empty enum', { enum: [] }),
+    property('an empty enum inside items', { type: 'array', items: { enum: [] } }),
+    property('the unsupported keyword maxLength', { type: 'string', maxLength: -1 }),
+    property('the unsupported keyword required', { type: 'object', required: 'max' }),
+    property('an unsupported keyword inside items', { type: 'array', items: { const: 'a' } }),
+    property('an unsupported keyword inside anyOf', { anyOf: [{ maxItems: 1 }] }),
+    property('an unsupported keyword inside nested properties', closed({ inner: { format: 'uri' } })),
+    optionSchema('an unsupported keyword at the root', { ...closed({}), required: ['max'] }),
+
+    standard('css', 'css/selector-max-specificity', { max: 42 }),
+    standard('css', 'css/selector-max-specificity', { max: 42 }, 'relaxed'),
+    standard('css', 'css/selector-max-specificity', { max: 42 }, 'strict'),
+    standard('css', 'css/selector-max-specificity', { mx: '0,1,0' }),
+    standard('css', 'css/selector-max-specificity', { max: 'a,b,c' }),
+    standard('css', 'css/class-name', { pattern: '/(/' }),
+    standard('css', 'css/class-name', { pattern: 'camel' }),
+    standard('css', 'a11y/contrast', { min: 0.9 }, 'strict'),
+    standard('css', 'a11y/contrast', { min: 21.1 }, 'strict'),
+    standard('css', 'css/layer-required', { order: [] }, 'strict'),
+    standard('css', 'css/layer-required', { order: ['a', 'a'] }, 'strict'),
+    standard('files', 'files/max-size', { max: { html: 'x' } }),
+    standard('files', 'files/max-size', { max: { video: 1 } }),
+    standard('files', 'files/max-size', { max: 1 }),
+    standard('html', 'html/heading-order', { maxLevel: 7 }),
+    standard('js', 'js/ecma-version', { version: 2014 }),
+    standard('other', 'site/secret-pattern', { extraPatterns: ['('] }),
+
+    ...['relaxed', 'standard', 'strict'].map(
+      (level): Row => [`the class L rule html/id-reference with a null ${level} default`, 'html', 'html/id-reference', (rule) => ({ levels: { ...rule.levels, [level]: null } })],
+    ),
+    ['the class L rule html/id-reference with an option default', 'html', 'html/id-reference', () => ({
+      levels: { ...none, standard: { x: 1 } },
+      optionSchema: closed({ x: { type: 'integer' } }),
+    })],
+    ['a core/ rule with an axis', 'other', 'core/disable-comment', () => ({ axis: 'html' })],
+    ['a rule outside core/ with the axis null', 'css', 'css/no-important', () => ({ axis: null })],
+    ['an option named level', 'css', 'css/no-important', () => ({ levels: none, optionSchema: closed({ level: { type: 'string' } }) })],
+    ['a rule without its summary', 'files', 'files/max-size', () => ({ summary: undefined })],
+    ['a rule with a wrong stage', 'js', 'js/ecma-version', () => ({ stage: 'later' })],
+  ];
+
+  for (const [name, category, id, change] of rows) {
+    test(`${name}: one kumito/internal naming ${category}.json and ${id}`, () => {
+      let edited = 0;
+      const value = loadRegistry(catalogWith(category, (rules) =>
+        rules.map((rule) => {
+          if (rule.id !== id) return rule;
+          edited += 1;
+          return { ...rule, ...change(rule) } as CatalogRule;
+        })));
+      assert.equal(edited, 1, `control: ${id} is in ${category}.json`);
+      const message = assertInternal(value);
+      assert.ok(message.includes(`${category}.json`) && message.includes(id), message);
+      assert.ok(!message.includes('meta.json'), message);
+    });
+  }
+
+  test('control: the shipped catalog loads 226 entries, so every non-null default passes', () => {
+    assert.equal(registryIn(loadRegistry(catalogWith('css', (rules) => rules))).size, 226);
   });
 });
 

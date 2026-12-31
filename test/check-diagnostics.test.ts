@@ -218,6 +218,23 @@ describe('cross-page merging (SPEC-40)', () => {
     for (const d of found) assert.ok(!('page' in d), Object.keys(d).join());
   });
 
+  // REQ-033: only the catalog stage decides; the scope of the detector does not.
+  const twoPages = { 'two.html': '<title>Two</title>\n<p>y</p>\n' };
+  const plainAt = (id: string) => finding(id, [where]);
+  test('a page-scoped detector of a source rule never merges equal findings of two pages (REQ-033)', async (t) => {
+    const found = await run(t, { files: twoPages, detectors: [page('files/name-length', () => [plainAt('files/name-length')])] });
+    assert.deepEqual(found.map((d) => [d.ruleId, d.stage, d.locations]), [
+      ['files/name-length', 'source', [where]],
+      ['files/name-length', 'source', [where]],
+    ]);
+    for (const d of found) assert.ok(!('page' in d) && !('occurrence' in d), Object.keys(d).join());
+  });
+
+  test('control: the same page-scoped detector of a composed rule merges into one (REQ-033)', async (t) => {
+    const found = await run(t, { files: twoPages, detectors: [page('html/id-reference', () => [plainAt('html/id-reference')])] });
+    assert.deepEqual(found.map((d) => [d.ruleId, d.stage, d.locations]), [['html/id-reference', 'composed', [where]]]);
+  });
+
   test('a composed-stage rule reported by one call for two pages is one', async (t) => {
     const composed = once('html/single-main', () => [finding('html/single-main', [where], a), finding('html/single-main', [where], b)]);
     assert.equal((await run(t, { detectors: [composed] })).length, 1);
@@ -227,6 +244,7 @@ describe('cross-page merging (SPEC-40)', () => {
     '<!doctype html>\n<html lang="en">\n<head>\n<title>%s</title>\n</head>\n<body>\n<main>\n<kumito-slot></kumito-slot>\n</main>\n<main></main>\n</body>\n</html>\n';
   const PAGES = { 'index.html': '<title>Home</title>\n<p>x</p>\n', 'two.html': '<title>Two</title>\n<p>y</p>\n' };
 
+  // S1-7: the surplus <main> of the shared layout has equal locations on both pages.
   test('per-page requirements stay per page, one shared layout occurrence is one', async (t) => {
     const singleMain = page('html/single-main', (ctx) => {
       const [first, ...rest] = composedMatches(ctx, /<main>/g);
@@ -245,20 +263,21 @@ describe('cross-page merging (SPEC-40)', () => {
     assert.deepEqual(ofRule(found, 'html/no-wrapper-soup').map((d) => d.locations), [[at('layout.html', LAYOUT, '<body>')]]);
   });
 
-  const emptyHref = page('html/no-empty-href', (ctx) => composedMatches(ctx, /href="#"/g).map((l) => finding('html/no-empty-href', l)));
+  // A composed-stage rule: results of a source rule never merge (REQ-033).
+  const brokenHref = page('html/id-reference', (ctx) => composedMatches(ctx, /href="#"/g).map((l) => finding('html/id-reference', l)));
   const NAV = '<nav>\n<a href="#">Top</a>\n</nav>\n';
   const INCLUDE = '<kumito-include src="nav">';
 
   test('a part included by the layout merges across pages; two includes of it do not merge', async (t) => {
     const layout = LAYOUT.replace('<main></main>', `${INCLUDE}</kumito-include>\n${INCLUDE}</kumito-include>`);
-    const found = await run(t, { files: { 'layout.html': layout, '_parts/nav.html': NAV, ...PAGES }, detectors: [emptyHref] });
+    const found = await run(t, { files: { 'layout.html': layout, '_parts/nav.html': NAV, ...PAGES }, detectors: [brokenHref] });
     const href = at('_parts/nav.html', NAV, 'href="#"');
     assert.deepEqual(found.map((d) => d.locations), [[href, at('layout.html', layout, INCLUDE, 0)], [href, at('layout.html', layout, INCLUDE, 1)]]);
   });
 
   test('a part included by each page is a different occurrence per page', async (t) => {
     const source = `<title>T</title>\n${INCLUDE}</kumito-include>\n`;
-    const found = await run(t, { files: { '_parts/nav.html': NAV, 'index.html': source, 'two.html': source }, detectors: [emptyHref] });
+    const found = await run(t, { files: { '_parts/nav.html': NAV, 'index.html': source, 'two.html': source }, detectors: [brokenHref] });
     assert.deepEqual(found.map((d) => d.locations[1]?.file), ['src/index.html', 'src/two.html']);
   });
 
@@ -318,19 +337,61 @@ describe('composed positions map back to the source (SPEC-28, REQ-019)', () => {
       { kind: 'element', start: 9, end: 12, origin: origin('a') },
     ];
     assert.deepEqual(locateComposed(list, 0, 9).map((l) => l.file), ['a']);
-    assert.throws(() => locateComposed(list, 0, 8), 'no span starts at the end');
+    // S1-5: what follows the range plays no role, so no span has to start at its end.
+    assert.deepEqual(locateComposed(list, 0, 8).map((l) => l.file), ['a']);
+    assert.deepEqual(locateComposed(list, 0, 100).map((l) => l.file), ['a']);
     assert.throws(() => locateComposed(list, 6, 9), 'no span covers the start');
     const at_ = (index: number, o: ReturnType<typeof origin>) => list.map((s, i) => (i === index ? { ...s, origin: o } : s));
-    for (const index of [1, 2]) {
-      assert.throws(() => locateComposed(at_(index, origin('b')), 0, 9), `span ${index} of another file`);
-      assert.throws(() => locateComposed(at_(index, origin('a', ['["p",2,1,2,5]'])), 0, 9), `span ${index} of another include chain`);
+    for (const [index, end] of [[1, 9], [2, 10]] as const) {
+      assert.throws(() => locateComposed(at_(index, origin('b')), 0, end), `covered span ${index} of another file`);
+      assert.throws(() => locateComposed(at_(index, origin('a', ['["p",2,1,2,5]'])), 0, end), `covered span ${index} of another include chain`);
     }
+    assert.deepEqual(locateComposed(at_(2, origin('b')), 0, 9).map((l) => l.file), ['a'], 'the span after the range is of another file');
   });
 
   test('a range no span contains throws instead of guessing', () => {
     assert.deepEqual(files(0, 1), ['element'], 'control: a contained range does not throw');
-    for (const [start, end] of [[19, 21], [20, 26], [30, 31]] as const) assert.throws(() => locateComposed(spans, start, end));
+    for (const [start, end] of [[19, 21], [25, 26], [30, 31]] as const) assert.throws(() => locateComposed(spans, start, end));
     assert.throws(() => locateComposed([], 0, 0));
+  });
+
+  // S1-5: a real composition, where closing tags of the page and the layout have no span.
+  const layoutWith = (afterSlot: string) =>
+    `<!doctype html>\n<html lang="en">\n<head>\n<title>%s</title>\n</head>\n<body>\n<kumito-slot></kumito-slot>${afterSlot}</body>\n</html>\n`;
+  const paragraphs = (pattern: RegExp) =>
+    page('html/single-main', (ctx) => composedMatches(ctx, pattern).map((l) => finding('html/single-main', l)));
+
+  for (const [where, afterSlot] of [['the slot is last in body', ''], ['layout markup follows the slot', '\n<footer>f</footer>\n']] as const) {
+    for (const [name, index] of [
+      ['ends in </p>', '<title>Home</title>\n<p>x</p>'],
+      ['ends in </p> and a newline', '<title>Home</title>\n<p>x</p>\n'],
+    ] as const) {
+      test(`the full range of the last paragraph maps to the page that ${name}; ${where} (S1-5)`, async (t) => {
+        const files = { 'layout.html': layoutWith(afterSlot), 'index.html': index };
+        const opening = await run(t, { files, detectors: [paragraphs(/<p>/g)] });
+        assert.deepEqual(opening.map((d) => d.locations.map((l) => [l.file, l.start])), [[['src/index.html', { line: 2, column: 1 }]]], 'control');
+        const whole = await run(t, { files, detectors: [paragraphs(/<p>x<\/p>/g)] });
+        assert.deepEqual(whole.map((d) => [d.ruleId, d.locations]), [['html/single-main', opening[0]?.locations]]);
+      });
+    }
+  }
+
+  test('the full range of the last paragraph of an included part keeps the include chain (S1-5)', async (t) => {
+    const files = {
+      'layout.html': layoutWith(''),
+      '_parts/last.html': '<p>x</p>',
+      'index.html': '<title>Home</title>\n<kumito-include src="last"></kumito-include>',
+    };
+    const opening = await run(t, { files, detectors: [paragraphs(/<p>/g)] });
+    assert.deepEqual(opening[0]?.locations.map((l) => l.file), ['src/_parts/last.html', 'src/index.html'], 'control');
+    const whole = await run(t, { files, detectors: [paragraphs(/<p>x<\/p>/g)] });
+    assert.deepEqual(whole.map((d) => d.locations), [opening[0]?.locations]);
+  });
+
+  test('a range from the page into markup of the layout is still not guessed (S1-5)', async (t) => {
+    const files = { 'layout.html': layoutWith('<footer>f</footer>'), 'index.html': '<title>Home</title>\n<p>x</p>' };
+    const found = await run(t, { files, detectors: [paragraphs(/<p>x<\/p><footer>/g)] });
+    assert.deepEqual(found.map((d) => d.ruleId), ['kumito/internal']);
   });
 });
 
