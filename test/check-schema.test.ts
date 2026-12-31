@@ -54,7 +54,7 @@ function runtime(t: Context) {
   return { accepts, agree };
 }
 
-/** A value of the wrong type for an option fragment. */
+/** A value the option fragment rejects: the wrong type, or a string outside an enum. */
 function wrongType(fragment: { type?: string; enum?: unknown[] }): unknown {
   if (fragment.type === 'string') return 1;
   if (fragment.type === undefined) return 'no-such-value';
@@ -118,7 +118,10 @@ describe('every registered class C and O rule, Schema against runtime', () => {
       agree({ [id]: { level } }, true);
       agree({ [id]: { level, ...(defaults as Options) } }, true);
       for (const [name, fragment] of Object.entries(properties)) {
-        if (name in defaults) agree({ [id]: { level, [name]: wrongType(fragment) } }, false);
+        if (!(name in defaults)) continue;
+        agree({ [id]: { level, [name]: wrongType(fragment) } }, false);
+        // wrongType gives an enum-only fragment a string (a bad member); a boolean is a type no catalog enum holds.
+        if (fragment.enum !== undefined) agree({ [id]: { level, [name]: true } }, false);
       }
     }
     for (const name of Object.keys(properties)) {
