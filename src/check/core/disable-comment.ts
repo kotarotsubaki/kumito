@@ -12,7 +12,11 @@
  *   with non-whitespace) exists and no candidate comment range overlaps it, including one
  *   that only starts there and ends later.
  * - DC-2 (post): exactly one diagnostic per invalid candidate, anchored at the comment
- *   start, stage source, however many conditions fail. Other comments give nothing.
+ *   start, stage source, however many conditions fail. Its message names the first failed
+ *   condition in the catalog's order (delimiters, one line, own line, form, reason, rule
+ *   IDs, target line), so different failures read differently and can be repaired. The
+ *   wording is not a contract. `fix` never contains `off` or `disable`. Other comments
+ *   give nothing.
  * - DC-3 (failure): an invalid candidate has no effect at all; class L and O violations
  *   it names remain.
  */

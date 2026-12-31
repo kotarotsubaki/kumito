@@ -40,7 +40,7 @@ export function resolveRules(config: EffectiveConfig): ReadonlyMap<string, Resol
 
 /**
  * Pre: validateRuleConfig(input.config) returned `[]`; see engine.ts for `input`.
- * Post: engine.ts R-2 to R-9; unsorted (the caller sorts with sortDiagnostics). Never
+ * Post: engine.ts R-2 to R-10; unsorted (the caller sorts with sortDiagnostics). Never
  * rejects. `loaded` defaults to the packaged registry and exists for tests.
  */
 export async function runChecks(input: RunChecksInput, registry: Loaded = loaded): Promise<Diagnostic[]> {

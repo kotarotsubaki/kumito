@@ -3,13 +3,17 @@
  * (SPEC-30, SPEC-61), so no rule may be added, dropped or redefined in code.
  *
  * How: read the five category files and meta.json relative to this module (works from
- * src/ and dist/), then attach the detectors of the seven rules/<axis>/ arrays.
+ * src/ and dist/), then attach the detectors of the seven rules/<axis>/ arrays. The
+ * required rule IDs are pinned here as one SHA-256 of the sorted IDs joined by LF, so a
+ * dropped or renamed row cannot load as a smaller catalog. Catalog defaults are judged by
+ * the option validator of resolve.ts, so defaults and user options cannot diverge.
  *
  * Contract:
  * - G-1 (post): the registry keys are exactly the catalog rule IDs (226), each with
  *   `def.id/axis/stop/stage/defaults/optionSchema` equal to the catalog entry (`axis`
  *   null for core/*; `defaults` null = off at that level). Pending detectors do not
- *   remove an ID.
+ *   remove an ID. A missing, renamed or extra ID is a failure of the whole load, never a
+ *   registry without it: a valid override would otherwise be rejected as unknown.
  * - G-2 (invariant): all or nothing; a partially built registry is never exposed. The
  *   registry and catalog objects are not mutated after loading.
  * - G-3 (ownership): no detector is registered for core/*, the six foundation rules
@@ -22,6 +26,18 @@
  *   html/no-manual-generated-head stays registrable for #13; its detector must not
  *   re-report what src/compose already reports.
  * - G-4 (side effects): reads the catalog files only; writes nothing.
+ * - G-5 (malformed entry): one bad entry fails the load. An entry is malformed when it has
+ *   - a missing or wrongly typed field, nested `spec` and `examples` fields included, or
+ *     an ID that is already registered;
+ *   - an option Schema that breaks draft 2020-12 at any depth (`properties`, `items`,
+ *     `anyOf`), an empty `anyOf` or `enum`, or a keyword outside the 13 that resolve.ts
+ *     interprets (type, additionalProperties, properties, items, anyOf, enum, minimum,
+ *     maximum, minLength, minItems, uniqueItems, pattern, description). An unknown keyword
+ *     is refused because the shipped Schema would enforce it and the runtime would not;
+ *   - a non-null level default that its own optionSchema or validPatternOption rejects;
+ *   - class L with anything but `{}` at a level (null would switch off a rule that is
+ *     always active), an `axis` that is null without a core/ ID or the reverse, or an
+ *     option named `level` (the registry adds that key).
  */
 
 import { readFileSync } from 'node:fs';
@@ -225,12 +241,16 @@ function validateRule(rule: CatalogRule): void {
 
 /**
  * Pre: `catalog` is the parsed five category files; `axisArrays` the seven arrays.
- * Post: G-1, G-3. `def.check` always throws ("run through runChecks"), so a pending rule
- * can never report success.
- * Failure: throws for an entry lacking a field read here, a duplicate rule ID, or a
- * detector that is unknown, registered twice, forbidden by G-3 or in the wrong directory
- * (css.json -> css, js.json -> js, files.json -> files, other.json -> site,
- * html.json -> the rule's axis). Inputs are not mutated.
+ * Post: G-1, G-2, G-3. `def.check` always throws ("run through runChecks"), so a pending
+ * rule can never report success.
+ * Failure: throws, and returns no partial registry, for
+ * - a category file without `schemaVersion` 1, its own `category` or a `rules` array;
+ * - a malformed entry (G-5), with the message `catalog/<category>.json <ruleId>: <reason>`;
+ * - a set of rule IDs other than the required one (G-1);
+ * - a detector that is unknown, registered twice, forbidden by G-3 or in the wrong
+ *   directory (css.json -> css, js.json -> js, files.json -> files, other.json -> site,
+ *   html.json -> the rule's axis).
+ * Inputs are not mutated.
  */
 export function buildRegistry(
   catalog: Record<Category, Catalog>,
@@ -283,10 +303,17 @@ export function buildRegistry(
 /**
  * Post: `{ registry, meta }` (G-1) from `read`, which defaults to reading the file as UTF-8.
  * The dependency pins and `exampleBase` of meta.json are returned too.
- * Failure: never throws. A read error whose `code` matches /^E[A-Z0-9]+$/ (a missing or
- * unreadable category or meta.json) gives `{ fault: kumito/io-error }` naming the file
- * and code; anything else (invalid JSON, a buildRegistry failure) gives
- * `{ fault: kumito/internal }`.
+ * Reader contract: `read(url)` returns the whole file as text. It signals an expected I/O
+ * failure only by throwing an error whose string `code` is a Node system error code
+ * (/^E[A-Z0-9]+$/: ENOENT, EACCES, ...); ERR_* codes are not. Only an exception thrown by
+ * the `read` call itself is judged this way, never one from parsing or building.
+ * Failure: never throws; exactly one fault and no registry.
+ * - expected I/O failure on any of the six files -> `kumito/io-error` naming the file and
+ *   the code;
+ * - any other exception from `read`, invalid JSON, a malformed meta.json (`dependencies`
+ *   with string values and an `exampleBase` object are required) or a buildRegistry
+ *   failure -> `kumito/internal`. For a malformed entry the message names the category
+ *   file and the rule ID, not the file that happened to be read last.
  */
 export function loadRegistry(read: CatalogReader = (url) => readFileSync(url, 'utf8')): LoadedCatalog {
   let current = '';

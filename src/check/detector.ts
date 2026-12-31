@@ -57,9 +57,14 @@ export type Detector = {
 /**
  * Pre: `spans` belong to the composition whose html `start`/`end` (UTF-16, end exclusive)
  * index.
- * Post: locationsOf() of the narrowest span containing the range: the source position
- * first, then the include calls, innermost first (SPEC-28).
- * Failure: throws when no span contains the range; it never guesses a location.
+ * Post: the source position first, then the include calls, innermost first (SPEC-28), of
+ * - the narrowest span containing the range; else
+ * - the narrowest span containing `start`, when every span the range covers has the same
+ *   file and include chain. Closing tags have no span, so a serialized element range ends
+ *   outside every span; it is located where it begins. What follows the range plays no
+ *   role: the last paragraph of a page maps to the page although layout markup comes next.
+ * Failure: throws when no span contains `start`, or when the covered spans come from
+ * different sources; it never guesses a location.
  */
 export function locateComposed(spans: OriginSpan[], start: number, end: number): Location[] {
   let found: OriginSpan | undefined;
@@ -71,7 +76,7 @@ export function locateComposed(spans: OriginSpan[], start: number, end: number):
   if (found !== undefined) return locationsOf(found.origin);
 
   // A serialized range can include closing tags, which have no spans of their own. Accept
-  // it only when the next span starts at its end and every covered span has the same source.
+  // it only when every covered span has the same source.
   const source = (span: OriginSpan) => JSON.stringify([span.origin.file, span.origin.includeChain]);
   const first = spans.find((span) => span.start <= start && span.end > start);
   if (first !== undefined) {

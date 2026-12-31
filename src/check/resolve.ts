@@ -3,8 +3,9 @@
  * config could pass validation and then run at another level.
  *
  * How: one pure evaluate() yields both the resolved map and the defects. Option values are
- * validated by a small interpreter of exactly the keywords the catalog uses (no ajv at
- * run time).
+ * validated by a small interpreter of exactly the 13 keywords the catalog uses (no ajv at
+ * run time). registry.ts judges the catalog's own defaults with the same interpreter; only
+ * types are imported from there, so there is no runtime cycle.
  *
  * Contract:
  * - V-1 (resolution): axis level = `levels[axis]`, else the preset table (internal-docs:
@@ -14,7 +15,9 @@
  *   level name; a valid `level` of an object; else the axis level. Level null also when
  *   the catalog default of that level is null. Options = defaults of the level overlaid
  *   with the valid options of the object: object values merge key by key, arrays and
- *   scalars replace. An invalid part is skipped so the rest still resolves.
+ *   scalars replace. An invalid part is skipped so the rest still resolves. The entry of
+ *   a rule with an invalid value or `level` is a placeholder: callers use `resolved` only
+ *   when there are no defects.
  * - V-2 (defects): each is configInvalid with a message starting with the key path.
  *   `rules["id"]`: unknown ID; class L (also `"off"`); value not `"off"`, a level name or
  *   a plain object; invalid `level`; a level name or any object (also `{}`) while the
@@ -22,7 +25,20 @@
  *   defaults of the level; fails the fragment; a `pattern`/`extraPatterns` entry that
  *   does not compile. `lang`: html/lang resolves to strict and `lang` is null.
  *   `approvals[i].rule`: not a registered class C rule. Order: rule keys by code point,
- *   `lang`, approvals by index. One defect never hides another.
+ *   `lang`, approvals by index.
+ * - V-4 (no defect hides another):
+ *   - an unknown ID or a class L key gives one defect for the key and its value is not
+ *     judged, because no value would be right; other keys are still judged;
+ *   - the options of a class C or O object are always checked against optionSchema,
+ *     whatever the state of `level` or of the axis default;
+ *   - checks that depend on the level (off at this level, option not used at this level,
+ *     `lang`) run only for a known level: a valid one or the axis level of an entry that
+ *     names none. An invalid value or `level` resolves to no level, so nothing is claimed
+ *     about one;
+ *   - an option that is not used at the level is still checked for its type, so it can
+ *     give two defects on the same path;
+ *   - an object-valued option is judged key by key, as it is overlaid: `.max.html` and
+ *     `.max.nope` are two defects. Any other option is one value and gives one defect.
  * - V-3 (purity): no I/O, no mutation, only own keys of `config.rules` are read (so
  *   `constructor` and `__proto__` are unknown IDs); equal inputs give equal results; no
  *   throw for any successfully loaded config.
@@ -71,7 +87,13 @@ function validType(value: unknown, type: unknown): boolean {
   }
 }
 
-/** Interpret only the JSON Schema keywords present in the pinned catalog. */
+/**
+ * Pre: `schema` passed registry.ts G-5, so it holds only the 13 supported keywords.
+ * Post: the draft 2020-12 verdict, equal to the shipped Schema's. minLength and pattern
+ * constrain only strings, minimum and maximum only numbers, minItems, uniqueItems and items
+ * only arrays, properties and additionalProperties only objects; a value of another type
+ * passes them and is rejected by `type` alone. Lengths count code points.
+ */
 function validSchema(value: unknown, schema: Record<string, unknown>): boolean {
   if (!validType(value, schema.type)) return false;
   if (Array.isArray(schema.enum) && !schema.enum.some((choice) => choice === value)) return false;
@@ -104,6 +126,10 @@ function validSchema(value: unknown, schema: Record<string, unknown>): boolean {
   return true;
 }
 
+/**
+ * Post: false only when a `/.../` value of `pattern` or a string in `extraPatterns` does not
+ * compile. A wrong type is left to validSchema. Never throws.
+ */
 function validPatternOption(name: string, value: unknown): boolean {
   try {
     if (name === 'pattern' && typeof value === 'string' && value.startsWith('/')) compilePattern(value);
@@ -192,7 +218,7 @@ function configuredResolved(
   return { def: entry.def, level: defaults === null ? null : selected, options: resolved };
 }
 
-/** Post: V-1 (one `resolved` entry per registry ID) and V-2; failure guarantee V-3. */
+/** Post: V-1 (one `resolved` entry per registry ID), V-2 and V-4; failure guarantee V-3. */
 export function evaluate(registry: Registry, config: EffectiveConfig): Evaluation {
   const resolved = new Map<string, ResolvedRule>();
   for (const [id, entry] of registry) resolved.set(id, baseResolved(config, entry));

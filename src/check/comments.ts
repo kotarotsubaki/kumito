@@ -6,7 +6,9 @@
  * How: HTML through parse5 (scripting off) recording its repaired comment data, in the
  * context compose uses: document for root `layout.html` and a group `layout.html` with an
  * `html` start tag, body fragment otherwise. CSS through the css-tree tokenizer, after
- * postcss confirms it parses. JS through acorn `onComment` (a hashbang is not a comment).
+ * postcss confirms it parses, with source maps off: postcss otherwise decodes a map comment
+ * while parsing and throws on one it cannot read, though the CSS is valid. JS through acorn
+ * `onComment` (a hashbang is not a comment).
  * Positions are computed in one forward pass rather than by rescanning each line.
  *
  * Contract:
@@ -14,14 +16,21 @@
  * - C-2 (post): every comment of a readable page, error-page, layout, part, css or js
  *   file, in source order. `raw` is the source slice from the opening through the closing
  *   delimiter, or EOF for an unclosed HTML comment; `body` is exactly what the parser
- *   reports, never a slice of `raw`. `kind` is html, block or line; `start`/`end` index
+ *   reports, never a slice of `raw`, so every malformed form parse5 repairs into a comment
+ *   (`<!x>`, `</ x>`, `<!--x--!>`, `<!--x--` at EOF) is included with its repaired text.
+ *   `kind` is html, block or line; `start`/`end` index
  *   `file.text`. `startPosition`/`endPosition` are 1-based, columns count code points,
  *   and only LF or CRLF ends a line (positionsOf in src/config/position.ts).
  * - C-3 (empty result, never a throw for bad input): assets; `text === null`; CSS that
- *   postcss rejects; JS that fails the script parse, unless it parses as a module with an
+ *   postcss rejects with CssSyntaxError; JS that fails the script parse with a syntax
+ *   error, unless it parses as a module with an
  *   import or export declaration (a module-only file without one, e.g. top-level await,
  *   is a js/syntax file). This holds while the css/syntax and js/syntax detectors are
- *   pending; the runner additionally skips every file they report.
+ *   pending; the runner additionally skips every file they report. The content of a CSS
+ *   source-map comment never changes the result.
+ * - C-4 (failure): any other parser exception, such as acorn running out of stack, is
+ *   rethrown and ends the run as kumito/internal (engine.ts R-9). It must not look like
+ *   "no comments", which would hide directives and orphan their approvals.
  */
 
 import { createRequire } from 'node:module';
@@ -153,7 +162,7 @@ function positioned(text: string, ranges: CommentRange[]): ScannedComment[] {
   return output;
 }
 
-/** Post: C-2, C-3. Pure. */
+/** Post: C-2, C-3. Failure: C-4. Pure. */
 export function scanComments(file: SourceFile): ScannedComment[] {
   const text = file.text;
   if (text === null || file.kind === 'asset') return [];
