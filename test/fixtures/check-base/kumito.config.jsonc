@@ -1,0 +1,6 @@
+// The U4a base project: it has no violation of any rule of the check foundation.
+{
+  "siteUrl": "https://example.com",
+  "lang": "en",
+  "globalCss": ["global.css"],
+}

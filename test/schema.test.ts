@@ -5,8 +5,8 @@
  * external-redirect value form conditioned on allowExternalRedirects (OQ-9).
  *
  * These tests compare verdicts only. They never compare the Schema text with a
- * generator and never assert the shape of `rules` beyond verdicts, so U4a's
- * registry-generated replacement (SPEC-38) keeps them green while verdicts agree.
+ * generator. The `rules` property is U4a's registry-generated one (SPEC-38), so its
+ * cases run loadConfig and then validateRuleConfig.
  * `ajv` is a test-only devDependency.
  */
 
@@ -16,6 +16,7 @@ import { join } from 'node:path';
 import { describe, test } from 'node:test';
 import { Ajv2020 } from 'ajv/dist/2020.js';
 import { parse as parseJsoncLoose } from 'jsonc-parser';
+import { validateRuleConfig } from '../src/check/index.ts';
 import { loadConfig } from '../src/config/load.ts';
 import { check, summarize } from './helpers/assert.ts';
 import { APPROVAL, INVALID_CASES, SITE, VALID_CASES, writeCaseProject } from './helpers/config-cases.ts';
@@ -244,56 +245,33 @@ describe('pattern boundaries judged by both', () => {
   }
 });
 
-describe('a registry-generated rules Schema keeps the agreement (REQ-020, SPEC-38 forward compatibility)', () => {
-  // A copy of the shipped Schema whose `rules` gains one per-ruleId property with an
-  // agreeing value type, as U4a's generator would emit. The verdict comparison must not
-  // depend on the U1 shape of `rules`.
-  function augmented(): unknown {
-    const schema = loadSchema();
-    const rules = schema.properties.rules;
-    rules.properties = {
-      ...(rules.properties ?? {}),
-      'css/no-important': { anyOf: [{ type: 'string' }, { type: 'object' }] },
-    };
-    return schema;
-  }
-
-  const cases: [string, Record<string, unknown>, boolean][] = [
-    ['string value', { rules: { 'css/no-important': 'off' } }, true],
-    ['object value', { rules: { 'css/no-important': { level: 'strict' } } }, true],
-    ['number value', { rules: { 'css/no-important': 1 } }, false],
-    ['null value', { rules: { 'css/no-important': null } }, false],
-    ['array value', { rules: { 'css/no-important': [] } }, false],
-    ['other rule string value', { rules: { 'css/z-index': 'strict' } }, true],
-  ];
-  const original = compile();
-  const replaced = compile(augmented());
-  for (const [name, extra, expected] of cases) {
-    test(`${name}: the shipped and the augmented Schema agree with the runtime`, (t) => {
-      const config = { siteUrl: SITE, ...extra };
-      assert.equal(original(config), expected, 'shipped Schema');
-      assert.equal(replaced(config), expected, 'augmented Schema');
-      assert.equal(runtimeAccepts(t, config), expected, 'runtime');
-    });
-  }
-});
-
-describe('rules values (S1-1)', () => {
+describe('rules values against the registry-generated Schema (SPEC-38, REQ-014)', () => {
   const accepts = compile();
-  const values: [string, unknown, boolean][] = [
-    ['"error" (a string; ids and levels are U4a\'s)', 'error', true],
-    ['{}', {}, true],
-    ['{ "level": "warn" }', { level: 'warn' }, true],
-    ['1', 1, false],
-    ['null', null, false],
-    ['[]', [], false],
-    ['true', true, false],
+  const values: [string, Record<string, unknown>, boolean][] = [
+    ['"off" on a class C rule', { 'css/no-important': 'off' }, true],
+    ['a level name', { 'css/no-important': 'strict' }, true],
+    ['{}', { 'css/no-important': {} }, true],
+    ['an options object', { 'css/no-important': { max: 1 } }, true],
+    ['a level with options', { 'files/max-size': { level: 'relaxed', max: { html: 1 } } }, true],
+    ['"off" on a class O rule', { 'files/max-pages': 'off' }, true],
+    ['an unknown rule ID', { 'x/y': 'off' }, false],
+    ['a class L rule', { 'html/no-script-element': 'off' }, false],
+    ['the string "error"', { 'css/no-important': 'error' }, false],
+    ['{ "level": "warn" }', { 'css/no-important': { level: 'warn' } }, false],
+    ['an unknown option', { 'css/no-important': { nope: 1 } }, false],
+    ['a wrongly typed option', { 'css/no-important': { max: 'x' } }, false],
+    ['1', { 'css/no-important': 1 }, false],
+    ['null', { 'css/no-important': null }, false],
+    ['[]', { 'css/no-important': [] }, false],
+    ['true', { 'css/no-important': true }, false],
   ];
-  for (const [name, value, expected] of values) {
+  for (const [name, rules, expected] of values) {
     test(`rules value ${name}: ${expected ? 'both accept' : 'both reject'}`, (t) => {
-      const config = { siteUrl: SITE, rules: { 'x/y': value } };
+      const config = { siteUrl: SITE, rules };
       assert.equal(accepts(config), expected, 'Schema');
-      assert.equal(runtimeAccepts(t, config), expected, 'runtime');
+      const dir = writeCaseProject(t, { text: JSON.stringify(config) });
+      const result = loadConfig(undefined, dir);
+      assert.equal(result.kind === 'ok' && validateRuleConfig(result.config).length === 0, expected, 'runtime');
     });
   }
 });
